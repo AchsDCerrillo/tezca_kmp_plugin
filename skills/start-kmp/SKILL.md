@@ -7,7 +7,9 @@ description: Set up a Kotlin Multiplatform project for Android + iOS, either as 
 
 The result is a project that builds and tests on both platforms, with the networking, database, preferences and DI stack already wired. Every later skill (`new-feature`, `make-*`, `add-tests`, `add-sdk`) builds on what this one generates, so follow the conventions in `../kmp-architecture/SKILL.md`.
 
-Most of the work is deterministic, so it's done by `scripts/scaffold.py`, which renders `assets/templates/`. Your job is to ask the right questions, run the script, merge the files that already existed, refresh versions, verify the build, and explain what's left for the user (Firebase, signing, secrets).
+Most of the work is deterministic, so it's done by `scripts/scaffold.py`, which renders `assets/templates/`. Your job is to ask the right questions, run the script, merge the files that already existed, refresh versions, install the quality validators, verify the build, and explain what's left for the user (Firebase, signing, secrets, runners).
+
+New projects get the quality gates by default (step 7b): the same `add-validators` implementation that existing projects use, so there is one copy of the rules, the `./quality` command, the CI workflow and the hooks. Don't copy those files by hand or keep a second CI template.
 
 ## 1. Inspect the project
 - Look for `settings.gradle.kts`, `gradle/libs.versions.toml`, `gradlew`, `shared/`, `androidApp/`, `iosApp/` and `.tezca-kmp.json`.
@@ -32,7 +34,8 @@ Most of the work is deterministic, so it's done by `scripts/scaffold.py`, which 
 3. **API base URL** for prod and dev (host + path, e.g. `api.acme.com/v1/`). Placeholders are fine.
 4. **Minimum iOS version** (default `16.0`). Mention that Compose Multiplatform needs iOS 15+.
 5. **CI/CD**: yes or no, plus the GitHub owner/repo for SDK Maven publishing. Default yes.
-6. App mode only: start with an empty welcome screen, or create the first feature right away (runs `new-feature`).
+6. **Quality validators** (default on): which agent hooks to install (Claude Code, Codex, Git; opt-in) and who owns the quality policy (`@user` or `@org/team` for CODEOWNERS). See `../add-validators/SKILL.md`.
+7. App mode only: start with an empty welcome screen, or create the first feature right away (runs `new-feature`).
 
 ## 3. Resolve versions
 Read `references/versions.md`. If its matrix is less than about a month old and the project's Kotlin/AGP/Compose versions match it, keep the pins and skip the lookups. Otherwise look up the newest releases. It has the pinned, known-good matrix and the commands to look up the latest stable releases.
@@ -64,7 +67,7 @@ What the templates contain is listed in `references/generated-layout.md`. Read i
 ## 5. Write `.tezca-kmp.json`
 ```json
 { "mode": "app", "basePackage": "com.acme.gym", "rootModule": ":shared", "sdkName": null,
-  "appId": "com.acme.gym", "interop": "none", "features": [], "pluginVersion": "0.1.0" }
+  "appId": "com.acme.gym", "interop": "none", "features": [], "pluginVersion": "0.2.0" }
 ```
 SDK mode uses `"mode": "sdk"`, `"sdkName": "KratosGymSdk"` (XCFramework / Swift module), `"sdkFacade": "KratosGym"` (public Kotlin object; must differ from the module name) and `"interop": "skie"`; set `"rootModule"` to the SDK module. App mode uses `"interop": "none"` because the iOS app only hosts Compose. Commit this file; the other skills read it.
 
@@ -83,15 +86,24 @@ SDK mode uses `"mode": "sdk"`, `"sdkName": "KratosGymSdk"` (XCFramework / Swift 
 `references/ios.md` covers Swift usage of the SDK, the consumer setup and common iOS build failures.
 
 ## 7. CI/CD (if chosen)
-The templates add `.github/workflows/{ci,dev,release}.yml`, plus `fastlane/` and `Gemfile` (app mode) or `scripts/publish-spm.sh` and `swiftpackage/Package.swift.template` (SDK mode), and `docs/ci-secrets.md`.
+The templates add the distribution workflows `.github/workflows/{dev,release}.yml`, plus `fastlane/` and `Gemfile` (app mode) or `scripts/publish-spm.sh` and `swiftpackage/Package.swift.template` (SDK mode), and `docs/ci-secrets.md`.
 - **App:** a push to `dev` builds the dev flavor (Android) and an ad-hoc build against the dev URL (iOS), and sends both to Firebase App Distribution. A published GitHub Release builds the prod AAB for the Play internal track and an App Store build for TestFlight.
 - **SDK:** a push to `dev` publishes `x.y.z-dev.<sha>` to GitHub Packages, plus an XCFramework prerelease tagged in the SPM repo. A Release publishes the same at the release version.
+- **Both:** every distribution job waits for `verify-quality`, which requires the CI check `Quality gate` to have passed on that exact commit (a release also requires the commit to be on `main`). The CI workflow itself (`ci.yml`) comes from step 7b. Actions are pinned to commit SHAs.
+
+## 7b. Quality validators (default on)
+Run the add-validators installer on the new project, with the answers from step 2:
+```bash
+python3 -I <this-skill>/../add-validators/scripts/add_validators.py --project <project> [--hooks claude,codex,git] [--codeowner @owner]
+```
+It adds `./quality`, `tools/quality/` (engine, rule catalog, detekt profile, Konsist module), the `kmp.quality` convention plugin, `ci.yml` (Linux job on the `tezca-quality` runner, Apple job on `tezca-apple`, aggregate `Quality gate`), `weekly.yml`, `dependabot.yml`, CODEOWNERS, the AGENTS.md block and the hooks you chose. On a fresh project there are no conflicts; if the user said no to validators, skip this step and tell them CI has no `ci.yml` until they run `add-validators`. Follow `../add-validators/SKILL.md` for the `manual` items in its report.
 
 Walk the user through `docs/ci-secrets.md`. They must create Firebase apps, keystores, an App Store Connect API key, a `match` repo and the SPM repo. Those steps can't be automated from here. `references/ci-cd.md` explains the design and how to adapt it (other branches, Play tracks, Crashlytics).
 
 ## 8. Verify (don't skip)
 Run these, in this order:
 ```bash
+./quality check                                                 # lint, architecture, dependencies, policy, JVM tests, coverage
 ./gradlew :androidApp:assembleDevDebug                          # app mode
 ./gradlew testAndroidHostTest                                   # JVM tests incl. KoinGraphTest
 ./gradlew :shared:linkDebugFrameworkIosSimulatorArm64           # app mode iOS framework
@@ -102,8 +114,10 @@ xcodebuild -project iosApp/iosApp.xcodeproj -scheme iosApp -destination 'generic
 
 The first Kotlin/Native build downloads the toolchain and can take 10+ minutes. Run it in the background. Fix failures before reporting success; `references/troubleshooting.md` lists the known ones.
 
+A fresh project must pass `./quality check`. If it doesn't, the cause is the template or the generated code, never the thresholds: fix it (`../validate-quality/SKILL.md`). `UNAVAILABLE` for mutation and snapshots is expected and informative; Apple checks need macOS.
+
 ## 9. Update the project's agent docs
-If the project has a `CLAUDE.md` / `AGENTS.md` describing the wizard template, update it with a short architecture summary: mode, modules, the `.tezca-kmp.json` file, the skills to use (`new-feature`, `make-screen`, …) and the verification commands. Future sessions shouldn't see a stale "wizard template" description.
+If the project has a `CLAUDE.md` / `AGENTS.md` describing the wizard template, update it with a short architecture summary: mode, modules, the `.tezca-kmp.json` file, the skills to use (`new-feature`, `make-screen`, …) and the verification commands (`./quality check`). Leave the `tezca-quality` block that add-validators wrote as it is. Future sessions shouldn't see a stale "wizard template" description.
 
 ## 10. Report
 Tell the user, briefly:
@@ -111,4 +125,5 @@ Tell the user, briefly:
 - the versions chosen
 - what was verified, and how
 - the manual follow-ups (Firebase `google-services.json`, CI secrets, bundle ID/team in `Config.xcconfig`)
+- the quality setup that needs an admin (`tools/quality/README.md`): runner labels, `SONAR_TOKEN` / `SONAR_HOST_URL`, the required `Quality gate` check, code owner review, the `quality-policy-approved` label
 - the next step: `new-feature <name>` (app) or `new-feature` then `make-api`/`make-repository`/`make-usecase` (SDK)

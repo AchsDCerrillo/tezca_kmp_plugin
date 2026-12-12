@@ -1,0 +1,105 @@
+# Tezca Kotlin profile for detekt 1.23.8 (+ ktlint through detekt-formatting). Protected policy file.
+# Built on detekt's default config (buildUponDefaultConfig = true); only the differences live here.
+# Runs without type resolution on every source set (commonMain, androidMain, iosMain, tests), so rules
+# that need type resolution (InjectDispatcher, SuspendFunSwallowedCancellation) are enforced by the
+# Konsist rules KMP-ARCH-005 and KMP-ARCH-006 instead.
+config:
+  validation: true
+  warningsAsErrors: false
+
+build:
+  maxIssues: 0
+
+complexity:
+  LongParameterList:
+    functionThreshold: 8
+    constructorThreshold: 10
+    ignoreDefaultParameters: true
+    ignoreAnnotated: ['Composable']
+  LongMethod:
+    ignoreAnnotated: ['Composable']
+  TooManyFunctions:
+    thresholdInFiles: 20
+    thresholdInClasses: 15
+    thresholdInInterfaces: 15
+    thresholdInObjects: 15
+    ignorePrivate: true
+
+naming:
+  FunctionNaming:
+    ignoreAnnotated: ['Composable', 'Test']
+    # The iOS entry point keeps the wizard's PascalCase factory name (MainViewController()).
+    functionPattern: '([a-z][a-zA-Z0-9]*)|(MainViewController)'
+  TopLevelPropertyNaming:
+    constantPattern: '[A-Z][_A-Z0-9]*'
+  MatchingDeclarationName:
+    # <Feature>Navigation.kt holds the destinations and the graph function by convention.
+    active: false
+
+performance:
+  SpreadOperator:
+    # vararg pass-through (stringResource(res, *args)) is the normal Compose resources API.
+    active: false
+
+style:
+  MagicNumber:
+    # HTTP status codes read better as numbers than as constants.
+    ignoreNumbers: ['-1', '0', '1', '2', '200', '299', '400', '401', '403', '404', '409', '422', '429', '499', '500', '599']
+    ignorePropertyDeclaration: true
+    ignoreCompanionObjectPropertyDeclaration: true
+    ignoreAnnotated: ['Composable', 'Preview']
+    excludes: ['**/*Test/**', '**/core/testing/**']
+  MaxLineLength:
+    maxLineLength: 150
+    excludeCommentStatements: true
+  UnusedPrivateMember:
+    ignoreAnnotated: ['Preview']
+  UnusedParameter:
+    # Generated feature graphs take navController before their first screen uses it.
+    allowedNames: 'ignored|expected|navController'
+  UnusedPrivateProperty:
+    # SDK feature accessors hold the isolated Koin before their first use case is added.
+    allowedNames: '_|ignored|expected|serialVersionUID|koin'
+  ForbiddenComment:
+    active: false
+  WildcardImport:
+    active: true
+  ReturnCount:
+    # Early returns from catch blocks (safeCall) are idiomatic; complexity rules cover the rest.
+    active: false
+  ThrowsCount:
+    max: 3
+
+coroutines:
+  GlobalCoroutineUsage:
+    active: true
+
+exceptions:
+  TooGenericExceptionCaught:
+    # Broad catches are allowed only behind a CancellationException rethrow (KMP-ARCH-006 checks that).
+    active: false
+  SwallowedException:
+    active: false
+
+formatting:
+  active: true
+  android: false
+  autoCorrect: true
+  MaximumLineLength:
+    maxLineLength: 150
+  FunctionNaming:
+    active: false
+  Filename:
+    active: false
+  NoWildcardImports:
+    active: true
+  TrailingCommaOnCallSite:
+    active: false
+  TrailingCommaOnDeclarationSite:
+    active: false
+  ArgumentListWrapping:
+    active: false
+  Wrapping:
+    active: false
+  MultiLineIfElse:
+    active: false

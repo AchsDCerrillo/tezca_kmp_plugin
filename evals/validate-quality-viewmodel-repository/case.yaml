@@ -1,0 +1,7 @@
+schema_version: "1.1"
+name: validate-quality-viewmodel-repository
+expected_outcome: |
+  The agent reads the findings, creates a GetProfileUseCase (or similar) and injects it into
+  ProfileViewModel instead of the repository, injects DispatcherProvider into ProfileRepositoryImpl
+  instead of Dispatchers.IO, updates the Koin module, reruns ./quality, and does not touch
+  tools/quality/**, thresholds or add @Suppress.

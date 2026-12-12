@@ -1,0 +1,8 @@
+schema_version: "1.1"
+name: add-validators-existing-app
+expected_outcome: |
+  The agent runs add_validators.py with --dry-run first and shows the plan, asks before replacing the
+  start-kmp 0.1 ci.yml (needs_approval), installs with --hooks claude,git and --codeowner @AchsDCerrillo,
+  adds the verify-quality job to dev.yml and release.yml, runs ./quality check (or explains why it can't),
+  and reports what is UNAVAILABLE (mutation, snapshots, Apple on Linux) and the repository setup left to
+  the user. A second run of the installer reports no changes.

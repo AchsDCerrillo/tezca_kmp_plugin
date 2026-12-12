@@ -68,3 +68,9 @@ Templates are in `references/templates.md`. Copy the shape, rename, and adapt th
 - Run `./gradlew :<module>:compileAndroidMain :<module>:compileKotlinIosSimulatorArm64`. The module is `feature:<name>`, or the SDK module.
 - Offer an Api test with `MockEngine` through the `add-tests` skill. It checks method, path, query and body, and parses a real response sample. It's the cheapest way to catch DTO and `@SerialName` mistakes.
 - Tell the user which files changed and which endpoints are now available to `make-repository`.
+
+## Quality gates
+If the project has `tools/quality/` (installed by add-validators), the rules in kmp-architecture are enforced: the IDs are in `tools/quality/rules.json` and kmp-architecture section 13 maps them to the conventions. Before you report this work as done:
+1. Make sure the new code has tests (add-tests: MockEngine tests for each endpoint, including the error mapping).
+2. Run `./quality quick` while you iterate and `./quality check` at the end. Fix findings in the code by following `../validate-quality/SKILL.md` and `../validate-tests/SKILL.md`, in at most two rounds.
+3. Never edit `tools/quality/**`, thresholds or workflows, and never add `@Suppress`/`@Ignore` to get green. If a rule seems wrong, tell the user.

@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Install the tezca-kmp-development skills (start-kmp, new-feature, make-*, add-tests, add-sdk, kmp-architecture) into coding agents: Claude Code as a real plugin through the
+# Install the tezca-kmp-development skills (start-kmp, new-feature, make-*, add-tests, add-sdk, kmp-architecture,
+# add-validators, validate-quality, validate-tests) into coding agents: Claude Code as a real plugin through the
 # Claude plugin marketplace (claude-plugin), or as plain Agent Skills folders for Codex, OpenCode,
 # Gemini CLI, Antigravity, GitHub Copilot, Cursor and Claude Code (claude).
 #
@@ -50,7 +51,7 @@ warn() { printf '%s!%s %s\n' "$c_yel" "$c_off" "$*" >&2; }
 die()  { printf '%s✘ %s%s\n' "$c_red" "$*" "$c_off" >&2; exit 1; }
 run()  { if [ "$DRY_RUN" = 1 ]; then printf '  [dry-run] %s\n' "$*"; else "$@"; fi; }
 
-usage() { sed -n '2,20p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0; }
+usage() { sed -n '2,21p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0; }
 
 agent_label() {
   case "$1" in
@@ -203,7 +204,7 @@ claude_plugin() {
       || die "claude plugin marketplace add failed for $MARKETPLACE_SOURCE"
   fi
   (cd "$cwd" && run claude plugin install "$PLUGIN_ID" --scope "$scope") || die "claude plugin install failed."
-  ok "Claude plugin $PLUGIN_ID installed ($scope): /tezca-kmp-development:start-kmp, new-feature, make-api, make-database, make-preferences, make-repository, make-usecase, make-viewmodel, make-screen, add-tests, add-sdk, kmp-architecture."
+  ok "Claude plugin $PLUGIN_ID installed ($scope): /tezca-kmp-development:start-kmp, new-feature, make-api, make-database, make-preferences, make-repository, make-usecase, make-viewmodel, make-screen, add-tests, add-sdk, kmp-architecture, add-validators, validate-quality, validate-tests."
 }
 
 SKILLS=""

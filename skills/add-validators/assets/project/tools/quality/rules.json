@@ -1,0 +1,196 @@
+{
+  "schemaVersion": 1,
+  "catalogVersion": "0.2.0",
+  "note": "Protected file. Rule IDs are stable: reports, baselines and agents refer to them. Add rules, don't renumber.",
+  "rules": [
+    {
+      "id": "KMP-ARCH-001", "title": "Domain is pure", "modes": ["app", "sdk"], "tool": "konsist", "verifiable": true,
+      "description": "Files under domain/ must not import Ktor, Room, SQLite, DataStore, Compose, Koin or the feature's data/presentation packages. Dependencies point inward.",
+      "fix": "Move the framework type behind a domain interface (repository) implemented in data/, or map it to a domain model in data/."
+    },
+    {
+      "id": "KMP-ARCH-002", "title": "ViewModels depend only on use cases", "modes": ["app"], "tool": "konsist", "verifiable": true,
+      "description": "A *ViewModel's constructor must not take repositories, data sources, APIs, DAOs or databases, and its file must not import data/ packages.",
+      "fix": "Create a use case (make-usecase) that wraps the repository call and inject that instead."
+    },
+    {
+      "id": "KMP-ARCH-003", "title": "DTOs and entities stay in data/", "modes": ["app", "sdk"], "tool": "konsist", "verifiable": true,
+      "description": "Classes named *Dto or annotated with @Entity live in a data/ package, are internal, and are not imported outside data/.",
+      "fix": "Map DTO/entity to a domain model in data/mapper/ and expose the domain model."
+    },
+    {
+      "id": "KMP-ARCH-004", "title": "Features don't depend on features", "modes": ["app", "sdk"], "tool": "konsist", "verifiable": true,
+      "description": "A feature module (app) or feature package (SDK) must not depend on or import another feature.",
+      "fix": "Move the shared piece to a :core:* module (e.g. :core:session) or connect the features through navigation callbacks in :shared."
+    },
+    {
+      "id": "KMP-ARCH-005", "title": "Dispatchers are injected", "modes": ["app", "sdk"], "tool": "konsist", "verifiable": true,
+      "description": "Feature code must not reference Dispatchers.IO/Default/Main/Unconfined; it injects DispatcherProvider. Core infrastructure (core/*) may.",
+      "fix": "Add `private val dispatchers: DispatcherProvider` to the constructor and use dispatchers.io/default/main."
+    },
+    {
+      "id": "KMP-ARCH-006", "title": "Cancellation is respected", "modes": ["app", "sdk"], "tool": "konsist", "verifiable": true,
+      "description": "A catch of Exception/Throwable must rethrow, or be preceded in the same try by `catch (e: CancellationException) { throw e }`. Feature code must not use runCatching inside suspend functions (it swallows cancellation). Heuristic text check.",
+      "fix": "Add `catch (e: CancellationException) { throw e }` before the broad catch, or catch the specific exceptions you expect."
+    },
+    {
+      "id": "KMP-ARCH-007", "title": "commonMain is platform free", "modes": ["app", "sdk"], "tool": "konsist", "verifiable": true,
+      "description": "Files in src/commonMain must not import android.*, java.*, javax.*, platform.* (Apple), kotlinx.cinterop, OkHttp or platform Ktor engines.",
+      "fix": "Declare an expect in commonMain with actuals in androidMain/iosMain, or inject a platform implementation through Koin."
+    },
+    {
+      "id": "KMP-ARCH-008", "title": "Every expect has its actuals", "modes": ["app", "sdk"], "tool": "konsist", "verifiable": true,
+      "description": "Each expect declaration in commonMain has an actual in the Android and the Apple source sets of the same module. The compiler checks this per target, but the Linux runner never compiles Apple targets.",
+      "fix": "Add the missing actual in src/androidMain or src/iosMain (or appleMain/nativeMain)."
+    },
+    {
+      "id": "KMP-ARCH-009", "title": "Feature Koin modules are registered", "modes": ["app", "sdk"], "tool": "konsist", "verifiable": true,
+      "description": "Every `val <feature>Module = module {` in a feature's di/ package is listed in featureModules (shared di/KoinInit.kt in app mode, di/SdkKoin.kt in SDK mode). KoinGraphTest then verifies the graph.",
+      "fix": "Add the module below the `// tezca-kmp:feature-modules` marker (new-feature does it for you)."
+    },
+    {
+      "id": "KMP-ARCH-010", "title": "SDK keeps Koin isolated", "modes": ["sdk"], "tool": "konsist", "verifiable": true,
+      "description": "The SDK never calls startKoin/stopKoin or touches GlobalContext/KoinPlatform; it uses its own koinApplication in SdkKoin.",
+      "fix": "Resolve dependencies through SdkKoin.koin and pass them to the feature accessor."
+    },
+    {
+      "id": "KMP-ARCH-011", "title": "SDK public surface", "modes": ["sdk"], "tool": "konsist", "verifiable": true,
+      "description": "In SDK mode only the facade, <Feature>Feature accessors, use cases, domain models, DataResult/AppError and AppConfig are public. Nothing under data/ or di/ is public, and no public type is a Dto/Entity/Dao/Api/DataSource/RepositoryImpl.",
+      "fix": "Make the declaration internal (explicitApi requires an explicit modifier) and expose a use case or domain model instead."
+    },
+    {
+      "id": "KMP-ARCH-012", "title": "SDK has no UI", "modes": ["sdk"], "tool": "konsist", "verifiable": true,
+      "description": "SDK mode has no Compose imports and no ViewModels; consumer apps build their own UI.",
+      "fix": "Remove the UI code from the SDK; expose use cases and let the app build the screen."
+    },
+    {
+      "id": "KMP-ARCH-013", "title": "Use cases do one thing", "modes": ["app", "sdk"], "tool": "konsist", "verifiable": true,
+      "description": "A class named *UseCase exposes exactly one non-private function, `operator fun invoke`.",
+      "fix": "Split the extra public functions into their own use cases or make them private."
+    },
+    {
+      "id": "KMP-ARCH-014", "title": "Global Koin only in :shared", "modes": ["app"], "tool": "konsist", "verifiable": true,
+      "description": "startKoin is called only from shared/.../di/KoinInit.kt; features and core modules only declare modules.",
+      "fix": "Declare a Koin module and register it in featureModules instead of starting Koin."
+    },
+    {
+      "id": "KMP-ARCH-015", "title": "No hardcoded user-facing text", "modes": ["app"], "tool": "konsist", "verifiable": true,
+      "description": "Composable functions outside @Preview must not pass string literals to Text(...); text lives in composeResources/values/strings.xml.",
+      "fix": "Add a string resource and use stringResource(Res.string.x)."
+    },
+    {
+      "id": "KMP-LINT-*", "title": "detekt / ktlint finding", "modes": ["app", "sdk"], "tool": "detekt", "verifiable": true,
+      "description": "A rule from tools/quality/detekt.yml (detekt 1.23.8 without type resolution, ktlint through detekt-formatting). The suffix is the detekt rule name.",
+      "fix": "Change the code as the message says. Formatting findings can be fixed with `./gradlew detekt -PautoCorrect=true` only when the user asked for an autofix."
+    },
+    {
+      "id": "KMP-TEST-001", "title": "Unit test failed", "modes": ["app", "sdk"], "tool": "gradle", "verifiable": true,
+      "description": "A test in commonTest/androidHostTest (linux) or iosSimulatorArm64Test (apple) failed.",
+      "fix": "Fix the production bug the test shows, or fix the test when the test itself is wrong (say which one and why). Never @Ignore it."
+    },
+    {
+      "id": "KMP-TEST-002", "title": "No tests executed", "modes": ["app", "sdk"], "tool": "gradle", "verifiable": true,
+      "description": "The test tasks ran zero tests. An empty suite is not a pass.",
+      "fix": "Add tests (add-tests skill) or check that the test source sets are wired."
+    },
+    {
+      "id": "KMP-COV-001", "title": "Changed lines not covered", "modes": ["app", "sdk"], "tool": "kover", "verifiable": true,
+      "description": "Coverage of changed executable JVM lines against the merge base is below the threshold (app 70%, SDK 90%). iosMain is not measured.",
+      "fix": "Add tests that execute the listed lines and assert behavior (validate-tests skill)."
+    },
+    {
+      "id": "KMP-COV-002", "title": "Global coverage below minimum", "modes": ["app", "sdk"], "tool": "kover", "verifiable": true,
+      "description": "Only when checks.coverage.globalMinPercent is set. Global coverage is informative by default.",
+      "fix": "Raise coverage over time with a remediation plan."
+    },
+    {
+      "id": "KMP-MUT-001", "title": "Surviving mutant", "modes": ["app", "sdk"], "tool": "mutkt", "verifiable": true,
+      "description": "A mutant survived or had no coverage. Score = killed / (killed + survived + noCoverage); timeouts and errors are reported apart.",
+      "fix": "Add an assertion that fails for the mutated behavior. Exclude an equivalent mutant only with an approved justification."
+    },
+    {
+      "id": "KMP-MUT-002", "title": "Mutation testing unavailable", "modes": ["app", "sdk"], "tool": "mutkt", "verifiable": true,
+      "description": "MutKt cannot run on the configured modules (for example KMP Android library modules without a jvm() target). The result is UNAVAILABLE, never a pass.",
+      "fix": "Escalate. Adding a jvm() target or another provider needs explicit approval."
+    },
+    {
+      "id": "KMP-SNAP-001", "title": "Snapshot changed", "modes": ["app"], "tool": "roborazzi", "verifiable": true,
+      "description": "A screenshot differs from its approved reference.",
+      "fix": "If the change is intended, record new references with `./quality snapshots --record` and ask a human to approve the images in the PR."
+    },
+    {
+      "id": "KMP-SNAP-002", "title": "Snapshot testing unavailable", "modes": ["app"], "tool": "roborazzi", "verifiable": true,
+      "description": "Snapshots are not enabled or the toolchain is not verified on the runner.",
+      "fix": "Escalate; enabling snapshots is a policy change."
+    },
+    {
+      "id": "KMP-DEP-001", "title": "Dynamic dependency version", "modes": ["app", "sdk"], "tool": "quality.py", "verifiable": true,
+      "description": "libs.versions.toml uses +, latest.* or a range.",
+      "fix": "Pin an exact version."
+    },
+    {
+      "id": "KMP-DEP-002", "title": "Hardcoded dependency coordinates", "modes": ["app", "sdk"], "tool": "quality.py", "verifiable": true,
+      "description": "A build file declares group:artifact:version inline instead of using the version catalog.",
+      "fix": "Add the library to gradle/libs.versions.toml and use libs.<alias>."
+    },
+    {
+      "id": "KMP-DEP-003", "title": "Version catalog missing", "modes": ["app", "sdk"], "tool": "quality.py", "verifiable": true,
+      "description": "gradle/libs.versions.toml does not exist.", "fix": "Restore the catalog."
+    },
+    {
+      "id": "KMP-DEP-004", "title": "Dependabot not configured", "modes": ["app", "sdk"], "tool": "quality.py", "verifiable": true,
+      "description": ".github/dependabot.yml is missing or doesn't cover gradle and github-actions (and swift when Package.swift exists).",
+      "fix": "Re-run add-validators or add the ecosystem."
+    },
+    {
+      "id": "KMP-DEP-005", "title": "Action not pinned to a SHA", "modes": ["app", "sdk"], "tool": "quality.py", "verifiable": true,
+      "description": "A workflow uses owner/action@tag instead of a reviewed 40-character commit SHA.",
+      "fix": "Pin the action to the commit SHA of the reviewed tag and keep the tag in a comment."
+    },
+    {
+      "id": "KMP-POL-001", "title": "Protected quality file changed", "modes": ["app", "sdk"], "tool": "quality.py", "verifiable": true,
+      "description": "A file listed in protectedPaths changed (workflows, tools/quality/**, detekt.yml, baselines, thresholds, CODEOWNERS, hooks). In CI the base branch's copies are used, so the change has no effect until a human approves it.",
+      "fix": "Revert the change. Policy changes go in their own PR reviewed by a code owner (label quality-policy-approved)."
+    },
+    {
+      "id": "KMP-POL-002", "title": "New suppression or ignored test", "modes": ["app", "sdk"], "tool": "quality.py", "verifiable": true,
+      "description": "The change adds @Suppress, @file:Suppress, @Ignore, ktlint-disable, detekt:disable or NOSONAR.",
+      "fix": "Fix the finding instead. A justified suppression needs human approval."
+    },
+    {
+      "id": "KMP-POL-003", "title": "Test deleted", "modes": ["app", "sdk"], "tool": "quality.py", "verifiable": true,
+      "description": "The change deletes a test file.",
+      "fix": "Keep the test, or get a human to approve the deletion."
+    },
+    {
+      "id": "KMP-RUN-001", "title": "Tool missing", "modes": ["app", "sdk"], "tool": "quality.py", "verifiable": true,
+      "description": "A required tool (gradlew, JDK, git, Sonar credentials) is not available. UNAVAILABLE fails required checks.", "fix": "Install or configure the tool; don't skip the check."
+    },
+    {
+      "id": "KMP-RUN-002", "title": "Timed out", "modes": ["app", "sdk"], "tool": "quality.py", "verifiable": true,
+      "description": "A check exceeded its timeout (checks.<name>.timeoutSeconds).", "fix": "Find the slow test or task; raising a timeout is a policy change."
+    },
+    {
+      "id": "KMP-RUN-003", "title": "Tool failed without a report", "modes": ["app", "sdk"], "tool": "quality.py", "verifiable": true,
+      "description": "Gradle failed before producing the report (compile error, configuration error). The log is in quality-reports/logs/.", "fix": "Read the log tail in the finding's evidence and fix the build."
+    },
+    {
+      "id": "KMP-RUN-004", "title": "Platform not available on this host", "modes": ["app", "sdk"], "tool": "quality.py", "verifiable": true,
+      "description": "Apple checks need macOS (the tezca-apple runner). They are UNAVAILABLE on Linux, never a silent skip.", "fix": "Run them on the Mac runner."
+    },
+    {
+      "id": "KMP-SONAR-001", "title": "Sonar quality gate failed", "modes": ["app", "sdk"], "tool": "sonarqube", "verifiable": true,
+      "description": "The SonarQube quality gate failed or did not finish (main and weekly only; Community Build has no PR analysis).", "fix": "Open the project in SonarQube and fix the new-code issues."
+    },
+    {
+      "id": "KMP-SONAR-002", "title": "Sonar host not HTTPS", "modes": ["app", "sdk"], "tool": "quality.py", "verifiable": true,
+      "description": "SONAR_HOST_URL must be https with TLS validation.", "fix": "Use the HTTPS URL of the SonarQube server."
+    }
+  ],
+  "notVerifiable": [
+    "Naming conventions beyond the suffixes checked here (reviewed by humans and kmp-architecture).",
+    "Offline-first behavior of repositories (covered by repository tests from add-tests).",
+    "Swift-friendliness of the SDK API beyond visibility (needs the Apple build and SKIE output review).",
+    "Correct Koin scopes (single vs factory): KoinGraphTest verifies resolvability only."
+  ]
+}
