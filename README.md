@@ -7,7 +7,7 @@ Agent skills for **Kotlin Multiplatform** on Android and iOS, in two modes:
 
 The skills work as a Claude Code plugin. The same folders also install into Codex, Cursor, Antigravity, Gemini CLI, OpenCode and Copilot.
 
-**Version:** 0.1.0
+**Version:** 0.2.0
 
 ## Skills
 | Skill | What it does |
@@ -23,7 +23,10 @@ The skills work as a Claude Code plugin. The same folders also install into Code
 | `make-screen` | Builds a screen end to end. It creates whatever is missing (api → database → repository → use cases → ViewModel), then the Route and Screen composables, strings, previews, the navigation destination and Koin wiring. |
 | `add-tests` | Tests for every layer in `commonTest`: MockEngine, in-memory Room, a DataStore temp file, fakes, Turbine and a Koin graph check. They run on the JVM and the iOS simulator. |
 | `add-sdk` | Integrates a third-party SDK from its docs URL. It works out whether the library is KMP, a wrapper, or native-only. It adds the catalog entries, platform setup (Gradle plugins, manifest, SPM) and a vendor-neutral interface with Koin wiring, then gives a checklist for the console and Xcode steps. |
-| `kmp-architecture` | Shared conventions that every skill reads: layers, naming, `DataResult` / `AppError`, Koin rules, offline sync, SDK vs app, and Swift-friendly APIs. |
+| `kmp-architecture` | Shared conventions that every skill reads: layers, naming, `DataResult` / `AppError`, Koin rules, offline sync, SDK vs app, and Swift-friendly APIs. Section 13 maps them to enforced rule IDs. |
+| `add-validators` | Installs the quality gates: `./quality`, Konsist architecture rules (KMP-ARCH-001..015), detekt + ktlint, Kover diff coverage, MutKt and Roborazzi status, dependency and policy checks, Claude Code / Codex / Git hooks, the self-hosted CI with a required `Quality gate`, the weekly audit, Dependabot, CODEOWNERS and SonarQube settings. Idempotent; the entry point for existing projects, and `start-kmp` runs it for new ones. |
+| `validate-quality` | Runs `./quality quick/check` and fixes lint, architecture, dependency and policy findings in the code, in at most two rounds, without touching the policy. |
+| `validate-tests` | Runs tests, diff coverage, mutation and snapshots, and adds meaningful tests for uncovered lines and surviving mutants, in at most two rounds, without lowering thresholds. |
 
 ## Typical flow
 ```
@@ -32,6 +35,8 @@ new-feature onboarding         → :feature:onboarding
 make-screen login              → api + session prefs + repository + LoginUseCase + LoginViewModel + LoginScreen
 make-screen workout-history    → offline-first list with pull to refresh
 add-tests                      → tests for what was just built
+validate-tests / validate-quality → ./quality check green before calling it done
+add-validators                 → (existing projects) install the gates; start-kmp does it for new ones
 add-sdk https://firebase.google.com/docs/crashlytics/get-started
 ```
 In SDK mode the flow is `start-kmp`, then `new-feature`, then `make-api` / `make-database` / `make-repository` / `make-usecase`. Consumers call `FitCoreSdk.shared.workouts.observeWorkouts.invoke()` from Swift.
@@ -84,13 +89,31 @@ How the installer behaves:
 - `claude-plugin` goes through the official `claude plugin` CLI.
 - All skills are always installed together, because they reference each other as `../<skill>/SKILL.md`.
 
+## Quality gates
+
+`add-validators` (run by `start-kmp` for new projects) makes the architecture and clean-code rules executable. Agents get the same verdict locally (`./quality check`, the Stop hook) as CI (`./quality ci`), and CI is the barrier:
+
+| Check | Tool | Blocks today |
+|---|---|---|
+| lint and formatting | detekt 1.23.8 + ktlint (detekt-formatting) | yes |
+| architecture | Konsist 0.18.1, rules KMP-ARCH-001..015 | yes |
+| unit tests | Gradle: JVM host tests on Linux, iOS simulator on the Mac runner | yes |
+| coverage of changed lines | Kover 0.9.11 (app 70%, SDK 90%; Kotlin/Native not measured) | yes |
+| dependencies, pinned actions, Dependabot | `./quality dependencies` | yes |
+| policy (protected files, new suppressions, deleted tests) | `./quality policy` | yes |
+| mutation testing | MutKt | no: UNAVAILABLE, MutKt 0.6.1 doesn't support KMP Android library modules |
+| snapshots | Roborazzi 1.81.0 (app mode) | no: wired behind a flag, to verify on the runner |
+| SonarQube | Gradle scanner 7.6, waits for the quality gate | on `main` and weekly (Community has no PR analysis) |
+
+CI runs on the self-hosted runners `[self-hosted, linux, x64, tezca-quality]` and `[self-hosted, macOS, ARM64, tezca-apple]`. On pull requests the engine and the policy files come from the base branch. `dev.yml` and `release.yml` ship only commits whose `Quality gate` check passed. Setup, enforcement table and limits: `tools/quality/README.md` in a generated project, or `skills/add-validators/assets/project/tools/quality/README.md` here.
+
 ## Making the CI/CD pipelines pass
 
-`start-kmp` generates three workflows. Only `ci.yml` works out of the box. `dev.yml` and `release.yml` need accounts, signing material and GitHub secrets that only you can create. Do the steps below once per project, in order. Each step names the secret or variable it produces. Add them under **GitHub repo → Settings → Secrets and variables → Actions**, as *Secrets* unless marked *Variable*.
+`start-kmp` generates two distribution workflows, and `add-validators` adds `ci.yml` and `weekly.yml`. `ci.yml` needs the self-hosted runners and, on `main`, the SonarQube secret (see Quality gates). `dev.yml` and `release.yml` need accounts, signing material and GitHub secrets that only you can create. Do the steps below once per project, in order. Each step names the secret or variable it produces. Add them under **GitHub repo → Settings → Secrets and variables → Actions**, as *Secrets* unless marked *Variable*.
 
 | Workflow | Trigger | Needs |
 |---|---|---|
-| `ci.yml` | every PR and push to `main`/`dev` | nothing beyond step 0 |
+| `ci.yml` | every PR and push to `main`/`dev` | step 0, the `tezca-quality` runner (and `tezca-apple` or `TEZCA_APPLE_ALLOW_UNAVAILABLE=true`) |
 | `dev.yml` | push to `dev` | steps 0–4 |
 | `release.yml` | GitHub Release published (`v1.2.0`) | steps 0–2 and 5–6 |
 
@@ -184,7 +207,7 @@ How the installer behaves:
 ## Requirements
 - JDK 17+ and the Android SDK (with `local.properties` or `ANDROID_HOME`).
 - macOS with Xcode for anything iOS.
-- `python3` for the scaffold scripts (standard library only, run as `python3 -I`).
+- `python3` 3.10+ for the scaffold scripts and `./quality` (standard library only, run as `python3 -I`).
 - App mode starts from the [KMP wizard](https://kmp.jetbrains.com) project (Android + iOS, Share UI). SDK mode can start from the wizard or any folder with a Gradle wrapper.
 
 ## Pinned versions (verified together)
@@ -196,11 +219,15 @@ Kotlin 2.4.20 · AGP 9.1.1 · Gradle 9.5 · Compose Multiplatform 1.12.1 · Koin
 ```
 .claude-plugin/{plugin.json,marketplace.json}
 skills/<skill>/SKILL.md (+ references/, scripts/, assets/templates/)
+skills/add-validators/assets/project/   files the validators install (engine, rules, workflows, convention plugin)
 install-skills.sh
 evals/evals.json            end-to-end test prompts used to validate the skills
+evals/<case>/               test cases in the skill-creator / `claude plugin eval` layout
+tests/quality/              unit tests of the engine and installer, Konsist fixtures
 ```
 
 ## Developing the skills
 - Templates are real, compilable files. `skills/start-kmp/assets/templates/{base,app,sdk}` are rendered by `scripts/scaffold.py` with placeholders such as `__PKG__`, `__PKG_PATH__` and `__APP_NAME__`. In SDK mode, `/* sdk:internal */ public` becomes `internal`.
 - After changing a template, render it into a scratch copy of a wizard project in both modes and run the verification commands from `start-kmp` step 8.
-- `evals/evals.json` lists the end-to-end prompts and assertions. Run them with skill-creator.
+- `evals/evals.json` and `evals/<case>/` list the end-to-end prompts and assertions. Run them with skill-creator.
+- Validators: `python3 -I -m unittest discover -s tests/quality -p 'test_*.py'` (no JDK needed) and `python3 -I tests/quality/run_architecture_fixtures.py` (JDK 17+, Gradle 8+, Maven Central): fresh app and SDK projects must have zero architecture findings, and every rule must fire on `tests/quality/fixtures/violations`.

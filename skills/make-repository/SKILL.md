@@ -41,3 +41,9 @@ The repository is the data layer's public face. Use cases depend on its **interf
 
 ## Output to the user
 List the repository functions with their strategy, and say which use cases would naturally sit on top. `make-usecase` creates them.
+
+## Quality gates
+If the project has `tools/quality/` (installed by add-validators), the rules in kmp-architecture are enforced: the IDs are in `tools/quality/rules.json` and kmp-architecture section 13 maps them to the conventions. Before you report this work as done:
+1. Make sure the new code has tests (add-tests: fake data sources, cache hit, stale refresh, failure keeps the cache).
+2. Run `./quality quick` while you iterate and `./quality check` at the end. Fix findings in the code by following `../validate-quality/SKILL.md` and `../validate-tests/SKILL.md`, in at most two rounds.
+3. Never edit `tools/quality/**`, thresholds or workflows, and never add `@Suppress`/`@Ignore` to get green. If a rule seems wrong, tell the user.

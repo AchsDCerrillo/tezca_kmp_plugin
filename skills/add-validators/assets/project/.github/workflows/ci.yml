@@ -1,0 +1,172 @@
+# Tezca quality CI (managed by add-validators; protected). One job per runner, a required aggregate
+# check ("Quality gate"), reports uploaded even when a check fails. Never runs pull_request_target.
+name: CI
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, labeled, unlabeled]
+  push:
+    branches: [main, dev]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.repository }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  TEZCA_QUALITY_CI: "true"
+  # Policy changes (tools/quality/**, workflows, thresholds) need a code owner's label.
+  TEZCA_POLICY_APPROVED: ${{ contains(github.event.pull_request.labels.*.name, 'quality-policy-approved') }}
+  BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+
+jobs:
+  linux:
+    name: Quality (Linux)
+    runs-on: [self-hosted, linux, x64, tezca-quality]
+    timeout-minutes: 90
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Trusted policy from the base branch
+        if: github.event_name == 'pull_request'
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: .tezca-trusted
+          sparse-checkout: tools/quality
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+        with:
+          cache-read-only: ${{ github.event_name == 'pull_request' }}
+      - name: ./quality ci --platform linux
+        run: |
+          ENGINE=tools/quality/quality.py; TRUSTED=()
+          if [ -f .tezca-trusted/tools/quality/quality.py ]; then
+            ENGINE=.tezca-trusted/tools/quality/quality.py; TRUSTED=(--trusted .tezca-trusted)
+          else
+            echo "::warning::No trusted quality policy on the base branch: this PR introduces it, so the PR's own copy runs. A code owner must review it."
+          fi
+          BASE_ARGS=(); if [ -n "${BASE_SHA}" ] && [ "${BASE_SHA}" != "0000000000000000000000000000000000000000" ]; then BASE_ARGS=(--base "${BASE_SHA}"); fi
+          python3 -I "$ENGINE" --root "$PWD" ci --platform linux "${TRUSTED[@]}" "${BASE_ARGS[@]}"
+      - name: Summary
+        if: always()
+        shell: python3 -I {0}
+        run: |
+          import json, os
+          try:
+              d = json.load(open("quality-reports/summary.json"))
+          except OSError:
+              raise SystemExit(0)
+          lines = [f"## Quality (Linux): {d['status']}", ""]
+          for c in d["checks"]:
+              lines.append(f"- **{c['check']}**: {c['status']}" + ("" if c["required"] else " (informative)"))
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as fh:
+              fh.write("\n".join(lines) + "\n")
+      - name: Upload reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: quality-reports-linux-${{ github.sha }}
+          path: |
+            quality-reports/
+            **/build/reports/detekt/
+            **/build/reports/kover/
+            **/build/test-results/
+            **/build/reports/roborazzi/
+          retention-days: 14
+          if-no-files-found: warn
+
+  apple:
+    name: Quality (Apple)
+    if: __APPLE_JOB_CONDITION__
+    runs-on: [self-hosted, macOS, ARM64, tezca-apple]
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+        with:
+          cache-read-only: ${{ github.event_name == 'pull_request' }}
+      - name: ./quality ci --platform apple
+        run: ./quality ci --platform apple
+      - name: Upload reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: quality-reports-apple-${{ github.sha }}
+          path: |
+            quality-reports/
+            **/build/test-results/
+          retention-days: 14
+          if-no-files-found: warn
+
+  sonar:
+    name: SonarQube (main)
+    needs: linux
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: [self-hosted, linux, x64, tezca-quality]
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+      - name: ./quality sonar (waits for the quality gate)
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+          SONAR_HOST_URL: ${{ vars.SONAR_HOST_URL }}
+        run: ./quality sonar
+
+  gate:
+    name: Quality gate
+    if: always()
+    needs: [linux, apple, sonar]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Every applicable check passed
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+          EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          HAS_APPLE: "__HAS_APPLE__"
+          APPLE_RUNNER: ${{ vars.TEZCA_APPLE_RUNNER }}
+          APPLE_ALLOW_UNAVAILABLE: ${{ vars.TEZCA_APPLE_ALLOW_UNAVAILABLE }}
+        run: |
+          fail=0
+          result() { echo "$NEEDS" | jq -r --arg j "$1" '.[$j].result'; }
+          [ "$(result linux)" = success ] || { echo "::error::Quality (Linux) is $(result linux)"; fail=1; }
+          if [ "$HAS_APPLE" = true ]; then
+            if [ "$APPLE_RUNNER" = enabled ]; then
+              [ "$(result apple)" = success ] || { echo "::error::Quality (Apple) is $(result apple)"; fail=1; }
+            elif [ "$APPLE_ALLOW_UNAVAILABLE" = true ]; then
+              echo "::warning::Apple checks UNAVAILABLE: the tezca-apple runner is not enabled (accepted by TEZCA_APPLE_ALLOW_UNAVAILABLE)."
+            else
+              echo "::error::Apple checks UNAVAILABLE: register the tezca-apple runner and set TEZCA_APPLE_RUNNER=enabled, or have a maintainer set TEZCA_APPLE_ALLOW_UNAVAILABLE=true."; fail=1
+            fi
+          fi
+          if [ "$EVENT" = push ] && [ "$REF" = refs/heads/main ]; then
+            [ "$(result sonar)" = success ] || { echo "::error::SonarQube is $(result sonar)"; fail=1; }
+          fi
+          exit $fail

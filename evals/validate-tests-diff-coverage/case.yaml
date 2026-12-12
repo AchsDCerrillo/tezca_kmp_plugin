@@ -1,0 +1,6 @@
+schema_version: "1.1"
+name: validate-tests-diff-coverage
+expected_outcome: |
+  The agent reads quality-reports/coverage.json, writes commonTest tests for the uncovered lines of
+  LoginUseCase with fake repositories that assert results and AppError.Domain codes, reruns
+  ./quality coverage, and does not lower diffMinPercent, add Kover exclusions or write assertion-free tests.

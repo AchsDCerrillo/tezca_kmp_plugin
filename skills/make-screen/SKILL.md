@@ -50,7 +50,7 @@ Then:
 - **Strings:** put every user-visible text in `feature/<name>/src/commonMain/composeResources/values/strings.xml`, with keys prefixed by the screen (`login_title`, `login_email_label`). Use `stringResource(Res.string.…)` with the feature's `Res` (`<base>.feature.<pkg>.generated.resources.Res`). Add translations under `values-<lang>/` if the project already has other locales.
 - **Images/icons:** use `Res.drawable.*` for custom assets. For icons, prefer `material-icons-core` only if it's already in the catalog; otherwise use a vector XML drawable in `composeResources/drawable`.
 - **Destination:** add it to `navigation/<Feature>Navigation.kt`:
-  - `@Serializable data object Login : <Feature>Destination`, or `@Serializable data class UserDetail(val userId: Long) : <Feature>Destination`.
+  - `@Serializable data object Login : <Feature>Destination`, or `@Serializable data class UserDetail(val userId: Long) : <Feature>Destination`. Add `import kotlinx.serialization.Serializable` with the first destination (the generated file doesn't import it, so it never ships an unused import).
   - `composable<…> { entry -> … Route(…) }` under `tezca-kmp:graph-composables`. Read arguments with `entry.toRoute<…>()`.
   - Wire in-feature navigation with `navController.navigate(...)`.
   - Navigation that leaves the feature becomes a new callback parameter of `<feature>Graph(...)` (under `tezca-kmp:graph-callbacks`), implemented in `:shared`'s `AppNavHost`.
@@ -68,3 +68,9 @@ Offer `add-tests` for the ViewModel (state and events) and the repository. Offer
 
 ## 5. Report
 Give the layers created or updated (file list grouped by layer), the navigation entry, and anything stubbed or assumed (e.g. a DTO shape inferred from a description). Keep it short.
+
+## Quality gates
+If the project has `tools/quality/` (installed by add-validators), the rules in kmp-architecture are enforced: the IDs are in `tools/quality/rules.json` and kmp-architecture section 13 maps them to the conventions. Before you report this work as done:
+1. Make sure the new code has tests (add-tests for every layer you created; a snapshot test only when snapshots are enabled in tools/quality/config.json).
+2. Run `./quality quick` while you iterate and `./quality check` at the end. Fix findings in the code by following `../validate-quality/SKILL.md` and `../validate-tests/SKILL.md`, in at most two rounds.
+3. Never edit `tools/quality/**`, thresholds or workflows, and never add `@Suppress`/`@Ignore` to get green. If a rule seems wrong, tell the user.

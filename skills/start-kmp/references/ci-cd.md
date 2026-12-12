@@ -1,7 +1,7 @@
 # CI/CD design
 
 ## App mode: GitHub Actions + fastlane
-- `ci.yml` (PRs, pushes to main/dev): an ubuntu job runs `testAndroidHostTest` (all modules) and `assembleDevDebug`; a macOS job runs `iosSimulatorArm64Test` and links the framework.
+- `ci.yml` (PRs, pushes to main/dev) is installed by `add-validators`, not by these templates: `./quality ci` on the self-hosted `tezca-quality` (Linux) and `tezca-apple` (macOS) runners, plus the aggregate `Quality gate` check. `dev.yml` and `release.yml` wait for that check on the exact commit (`verify-quality` job).
 - `dev.yml` (push to `dev`):
   - Android: `fastlane android dev` builds the **dev flavor** signed release APK and uploads it with `firebase_app_distribution` to `FIREBASE_TESTER_GROUPS`.
   - iOS: `fastlane ios dev` gets **ad-hoc** certificates with match, builds Release with `BASE_URL` = dev host, and uploads to Firebase App Distribution.
@@ -19,7 +19,7 @@
 - **Self-hosted runners:** replace `runs-on`. The macOS runner needs Xcode, JDK 17 and Ruby 3.
 
 ## SDK mode
-- `ci.yml`: JVM + iOS simulator tests and a debug XCFramework on macOS. iOS klibs need a Mac.
+- `ci.yml` (from `add-validators`): JVM tests and the quality gates on Linux; iOS simulator tests and the debug XCFramework on the Mac runner. iOS klibs need a Mac.
 - `dev.yml`: `publishAllPublicationsToGitHubPackagesRepository -PsdkVersion=<x.y.z>-dev.<sha>`, then the release XCFramework, then `scripts/publish-spm.sh` (zip, checksum, prerelease asset, Package.swift commit and tag in `SPM_REPO`).
 - `release.yml`: the same with the release tag's version; the zip is attached to that release.
 

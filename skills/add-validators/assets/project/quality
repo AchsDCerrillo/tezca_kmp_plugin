@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# Tezca quality wrapper (managed by add-validators; protected). Usage: ./quality help
+# Delegates to tools/quality/quality.py (Python 3.10+, standard library only).
+set -euo pipefail
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PY="${TEZCA_PYTHON:-$(command -v python3 || true)}"
+if [ -z "$PY" ]; then
+  echo "quality: python3 (3.10+) is required" >&2
+  exit 2
+fi
+exec "$PY" -I "$ROOT/tools/quality/quality.py" --root "$ROOT" "$@"

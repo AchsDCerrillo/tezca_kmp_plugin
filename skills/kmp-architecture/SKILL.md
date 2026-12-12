@@ -19,7 +19,7 @@ Read `.tezca-kmp.json` at the project root, which `start-kmp` writes:
 
 ```json
 { "mode": "app", "basePackage": "com.acme.gym", "rootModule": ":shared", "sdkName": null,
-  "interop": "skie", "features": ["onboarding", "payments"], "pluginVersion": "0.1.0" }
+  "interop": "skie", "features": ["onboarding", "payments"], "pluginVersion": "0.2.0" }
 ```
 
 If the file is missing, infer the same facts:
@@ -191,3 +191,28 @@ These are summarized here; details are in `add-tests`.
 - No DTO or entity leaks outside `data/`, and no ViewModel injects a repository.
 - User-facing strings are in `composeResources`.
 - In SDK mode, nothing became `public` by accident. Check the explicit-API compiler warnings and errors.
+- If `tools/quality/` exists, `./quality check` passes (section 13).
+
+## 13. Enforced rules (Tezca validators)
+
+`add-validators` turns the verifiable conventions above into checks with stable IDs. The catalog, with the fix for each rule, is `tools/quality/rules.json` in the project (`./quality explain <ID>`). When a finding and this file disagree, the finding names the convention you broke. Fix the code.
+
+| ID | Convention | Section |
+|---|---|---|
+| KMP-ARCH-001 | domain imports no Ktor/Room/DataStore/Compose/Koin or data/presentation | 2 |
+| KMP-ARCH-002 | ViewModels depend only on use cases (app) | 2, 9 |
+| KMP-ARCH-003 | DTOs and `@Entity` classes are `internal` and stay in `data/` (core infrastructure excepted) | 2, 4 |
+| KMP-ARCH-004 | features never depend on or import other features | 2 |
+| KMP-ARCH-005 | feature code injects `DispatcherProvider`; only `core/*` touches `Dispatchers` | 7 |
+| KMP-ARCH-006 | never swallow `CancellationException` (broad catch needs a rethrow first; no `runCatching` in suspend feature code) | 5 |
+| KMP-ARCH-007 | commonMain imports no platform APIs | 1 |
+| KMP-ARCH-008 | every `expect` has Android and Apple actuals | 1 |
+| KMP-ARCH-009 | each feature Koin module is registered in featureModules | 7 |
+| KMP-ARCH-010 | the SDK never touches the global Koin context | 1, 7 |
+| KMP-ARCH-011 | SDK public surface: facade, feature accessors, use cases, domain models, results, config | 6, 10 |
+| KMP-ARCH-012 | the SDK has no UI | 1 |
+| KMP-ARCH-013 | a use case exposes one `operator fun invoke` | 4 |
+| KMP-ARCH-014 | `startKoin` only in `:shared` | 7 |
+| KMP-ARCH-015 | no string literals in `Text()` in features and core/ui | 9 |
+
+Style and formatting are `KMP-LINT-*` (detekt + ktlint). Tests, coverage, mutation and snapshots are `KMP-TEST/COV/MUT/SNAP-*`, and dependency hygiene is `KMP-DEP-*`. Changes to the policy itself are `KMP-POL-*`: never edit `tools/quality/**`, thresholds or workflows, and never add suppressions to pass. Not everything is verifiable (naming beyond suffixes, offline-first behavior, Koin scopes, Swift ergonomics); the catalog's `notVerifiable` list says what stays with review.
