@@ -4,9 +4,11 @@
     python3 -I tests/quality/run_architecture_fixtures.py [--gradle gradle]
 
 1. Renders a fresh app project and SDK project with start-kmp's scaffold.py + new-feature.
-2. Runs tools/quality/architecture against each: a clean project must have zero findings.
+2. Runs tools/quality/architecture against each: a clean project must have zero findings, also with
+   CI's trusted policy copy in .tezca-trusted/ (dot directories are never sources).
 3. Copies tests/quality/fixtures/violations/<mode> over the projects: every rule listed in
-   expected.json must fire. Prints a table and exits 1 on any mismatch.
+   expected.json must fire, also once .tezca-kmp.json lists no features (they come from feature/*/ and
+   settings.gradle.kts too). Prints a table and exits 1 on any mismatch.
 4. Runs detekt with tools/quality/detekt.yml on the fresh projects (must be clean) and on a file
    with a wildcard import and a magic number (must report both).
 The harness build (tests/quality/harness) only contains the architecture module, so no Android SDK
@@ -92,6 +94,8 @@ def main() -> int:
     shutil.copytree(HERE / "detekt-harness", detekt_harness)
     for mode in ("app", "sdk"):
         project = render(work, mode)
+        # CI checks out the base branch's tools/quality into .tezca-trusted/ inside the project.
+        shutil.copytree(ARCH.parent, project / ".tezca-trusted/tools/quality", ignore=shutil.ignore_patterns("build", ".gradle"))
         lint = detekt(args.gradle, detekt_harness, project)
         print(f"{mode} detekt clean: {sorted(lint) or 'no findings'}")
         ok &= not lint
@@ -113,6 +117,15 @@ def main() -> int:
             print(f"{mode} violations: {status} {rule}")
         for f in dirty:
             print(f"   {f['ruleId']} {f['path']}:{f['line']} {f['message']}")
+        if mode == "app":
+            meta = project / ".tezca-kmp.json"
+            data = json.loads(meta.read_text(encoding="utf-8"))
+            data["features"] = []
+            meta.write_text(json.dumps(data), encoding="utf-8")
+            undeclared = {f["ruleId"] for f in architecture(args.gradle, harness, project)}
+            status = "ok " if "KMP-ARCH-004" in undeclared else "MISSING"
+            ok &= "KMP-ARCH-004" in undeclared
+            print(f"{mode} without features in .tezca-kmp.json: {status} KMP-ARCH-004")
     bad = work / "lint-violation"
     (bad / "m/src/commonMain/kotlin/x").mkdir(parents=True)
     (bad / "m/src/commonMain/kotlin/x/Bad.kt").write_text("package x\n\nimport kotlin.collections.*\n\nfun area(r: Int) = r * 37\n")

@@ -266,10 +266,13 @@ object Ctx {
     private val excluded: List<String> = (System.getProperty("tezca.quality.exclude")?.takeIf { it.isNotBlank() } ?: "build-logic/,buildSrc/,tools/,iosApp/")
         .split(',').map { it.trim() }.filter { it.isNotEmpty() }
 
-    fun inScope(rel: String) = rel.endsWith(".kt") && excluded.none { rel.startsWith(it) } && !rel.contains("/build/") && "/src/" in "/$rel"
+    // Dot directories are never sources: CI keeps the trusted policy copy in .tezca-trusted/.
+    fun inScope(rel: String) = rel.endsWith(".kt") && rel.split('/').dropLast(1).none { it.startsWith(".") } &&
+        excluded.none { rel.startsWith(it) } && !rel.contains("/build/") && "/src/" in "/$rel"
     fun isProduction(rel: String): Boolean {
         val set = Regex("/src/([^/]+)/kotlin/").find("/$rel")?.groupValues?.get(1) ?: return false
-        return !set.endsWith("Test") && !rel.contains("core/testing/") && !set.contains("Test") && inScope(rel)
+        val testSet = set == "test" || set.endsWith("Test") || set.contains("Test")   // src/test is the plain JVM test set
+        return !testSet && !rel.contains("core/testing/") && inScope(rel)
     }
     fun featurePackage(feature: String) =
         if (mode == "app") "$basePackage.feature.${feature.replace("-", "")}" else "$basePackage.${feature.replace("-", "")}"

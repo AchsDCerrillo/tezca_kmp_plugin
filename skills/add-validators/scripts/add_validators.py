@@ -200,7 +200,8 @@ def quality_config(d: dict, args: argparse.Namespace) -> dict:
         "architectureModule": ":quality-architecture",
         "architectureExclude": ["build-logic/", "buildSrc/", "tools/", "iosApp/"],
         "versions": dict(CATALOG["versions"]),
-        "gradle": {"maxWorkers": 2, "jvmArgs": "-Xmx3g"},
+        # org.gradle.jvmargs and the Kotlin compiler are capped on the command line (GRADLE_OPTS only sizes the client).
+        "gradle": {"maxWorkers": 2, "jvmArgs": "-Xmx3g", "kotlinCompilerStrategy": "in-process", "kotlinDaemonJvmArgs": "-Xmx1536m"},
         "defaultTimeoutSeconds": 1800,
         "platforms": platforms(d),
         "checks": {
@@ -226,6 +227,8 @@ def quality_config(d: dict, args: argparse.Namespace) -> dict:
             "build-logic/convention/src/main/kotlin/KmpQualityConventionPlugin.kt", ".claude/settings.json",
             ".codex/hooks.json",
         ],
+        # Build files that stay editable, except for the block that wires the gates in (KMP-POL-004).
+        "protectedBlocks": ["build.gradle.kts", "settings.gradle.kts", "build-logic/convention/build.gradle.kts"],
     }
 
 
@@ -608,7 +611,10 @@ def install_workflows(w: Writer, d: dict, args: argparse.Namespace) -> None:
                    f"# ruleset that requires code owner review; see tools/quality/README.md.\n"
                    + "".join(f"/{p.replace('**', '')} {owners}\n".replace("//", "/") for p in [
                        "quality", "tools/quality/", ".github/", ".claude/", ".codex/",
-                       "build-logic/convention/src/main/kotlin/KmpQualityConventionPlugin.kt", "gradle/libs.versions.toml"]))
+                       "build-logic/convention/src/main/kotlin/KmpQualityConventionPlugin.kt", "gradle/libs.versions.toml",
+                       # Files that wire the gates into the build (policy also checks their tezca-quality block).
+                       "build.gradle.kts", "settings.gradle.kts", "gradle.properties", ".tezca-kmp.json",
+                       "build-logic/convention/build.gradle.kts"]))
         w.managed_file(".github/CODEOWNERS", content)
     else:
         w.report.add("manual", "No --codeowner given: create .github/CODEOWNERS for the quality policy paths (ask who reviews policy changes).")
@@ -656,7 +662,7 @@ def main() -> int:
     if existing_cfg.exists():
         # Keep approved policy (thresholds, enforce flags, eligible modules) from an earlier install.
         old = json.loads(existing_cfg.read_text(encoding="utf-8"))
-        for key in ("checks", "sonar", "protectedPaths", "gradle", "baseRef"):
+        for key in ("checks", "sonar", "protectedPaths", "protectedBlocks", "gradle", "baseRef"):
             if key in old:
                 cfg[key] = old[key]
         cfg["hooks"] = {**cfg["hooks"], **old.get("hooks", {})}

@@ -43,16 +43,19 @@ Read each finding, open the file at the line, and fix the cause:
 | KMP-ARCH-015 string literal in `Text()` | string resource + `stringResource(Res.string.x)` |
 | KMP-LINT-* | follow the detekt/ktlint message; formatting can be autocorrected only if the user asks (`./gradlew detekt -PautoCorrect=true`) |
 | KMP-DEP-001/002/005 | exact version in the catalog / `libs.<alias>` / pin the action to a commit SHA |
-| KMP-RUN-003 tool failed without a report | read the log tail in `evidence`; usually a compile or configuration error to fix |
+| KMP-RUN-003 tool failed without a report | read the log tail in `evidence`; usually a compile or configuration error to fix. A module with sources that left no detekt or Kover report is not "clean": find why the task didn't run |
+| KMP-POL-004 quality wiring changed in a build file | restore the `tezca-quality` block or the `kmp.quality` registration; the rest of the build file is yours to edit |
 
 Rerun the narrowest command that covers what you changed, then `./quality check`.
 
 ## 3. What you never do
-These all make a check pass without making the code better. They are also detected: KMP-POL-001/002/003
-fails, and CI uses the base branch's policy anyway.
+These all make a check pass without making the code better. They are also detected: KMP-POL-001/002/003/004
+fails, a baseline never covers policy findings, and CI uses the base branch's policy anyway.
 - Don't edit `tools/quality/**`, `quality`, `detekt.yml`, `config.json` thresholds or `required`/`enforce`
   flags, baselines, workflows, `CODEOWNERS`, or the hook files.
-- Don't add `@Suppress`, `@file:Suppress`, `@Ignore`, `ktlint-disable`, `detekt:disable` or `NOSONAR`.
+- Don't add `@Suppress`, `@file:Suppress`, `@Ignore`, `ktlint-disable`, `detekt:disable` or `NOSONAR`. The one
+  exception is the exact `@Suppress("KotlinNoActualForExpect")` that `make-database` puts on Room's expect constructor.
+- Don't disable or skip a Gradle task (detekt, Kover, tests) or edit the `tezca-quality` block in build files.
 - Don't delete or weaken tests.
 - Don't record snapshot references to make a diff go away.
 

@@ -40,5 +40,10 @@ Marked edits to files the project owns:
 - **Kover for coverage.** It supports the `com.android.kotlin.multiplatform.library` host tests since
   0.9.2 and writes JaCoCo-compatible XML that SonarQube imports. Kotlin/Native isn't measured.
 - **The trusted base copy in CI.** On a pull request the engine and the protected files come from
-  the base branch, so a PR can't relax the rules it is judged by. A policy change shows as
-  KMP-POL-001 and needs the `quality-policy-approved` label from a code owner.
+  the base branch, so a PR can't relax the rules it is judged by: protected files the base doesn't
+  have (a new baseline, for one) are ignored, and a baseline never covers policy findings. A policy
+  change shows as KMP-POL-001 (KMP-POL-004 for the wiring in build files) and needs the
+  `quality-policy-approved` label from a code owner. A new push removes the label; after the merge,
+  the push run on `main`/`dev` reads it from the merged pull request. This only binds with the ruleset
+  in tools/quality/README.md (required check + code owner review), because a pull request runs its own
+  `ci.yml`.

@@ -154,13 +154,18 @@
     },
     {
       "id": "KMP-POL-002", "title": "New suppression or ignored test", "modes": ["app", "sdk"], "tool": "quality.py", "verifiable": true,
-      "description": "The change adds @Suppress, @file:Suppress, @Ignore, ktlint-disable, detekt:disable or NOSONAR.",
+      "description": "The change adds @Suppress, @file:Suppress, @Ignore, ktlint-disable, detekt:disable or NOSONAR. The only exception is the exact @Suppress(\"KotlinNoActualForExpect\") that the Tezca templates put on Room's expect database constructor.",
       "fix": "Fix the finding instead. A justified suppression needs human approval."
     },
     {
       "id": "KMP-POL-003", "title": "Test deleted", "modes": ["app", "sdk"], "tool": "quality.py", "verifiable": true,
-      "description": "The change deletes a test file.",
+      "description": "The change deletes a test file. Moving or renaming a test (even with edits, like a new package line) is not a deletion.",
       "fix": "Keep the test, or get a human to approve the deletion."
+    },
+    {
+      "id": "KMP-POL-004", "title": "Quality wiring changed", "modes": ["app", "sdk"], "tool": "quality.py", "verifiable": true,
+      "description": "The part of a build file that wires the gates into the build changed: the tezca-quality:begin/end block in build.gradle.kts or settings.gradle.kts, or the kmp.quality registration in build-logic/convention/build.gradle.kts. The rest of those files stays editable.",
+      "fix": "Revert the wiring change. Changing how the gates are wired needs a code owner's review (label quality-policy-approved)."
     },
     {
       "id": "KMP-RUN-001", "title": "Tool missing", "modes": ["app", "sdk"], "tool": "quality.py", "verifiable": true,

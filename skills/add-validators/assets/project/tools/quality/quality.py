@@ -116,43 +116,64 @@ class Context:
         self._changed: list[str] | None = None
         self.ci = os.environ.get("TEZCA_QUALITY_CI") == "true" or os.environ.get("CI") == "true"
 
+    # What `git diff` compares for this run. CI compares commits (base...HEAD); a local run compares the
+    # base with the working tree in one diff, so committed and uncommitted changes share working-tree line
+    # numbers (the ones Kover measures). None means there is nothing to diff against.
+    def diff_spec(self) -> list[str] | None:
+        a = self.args
+        if getattr(a, "staged", False):
+            return ["--cached"]
+        if getattr(a, "range", None):
+            return [a.range]
+        if self.ci:
+            return [f"{self.base}...HEAD"] if self.base else None
+        return [self.base] if self.base else ["HEAD"]
+
+    def includes_untracked(self) -> bool:
+        a = self.args
+        return not self.ci and not getattr(a, "staged", False) and not getattr(a, "range", None)
+
+    def untracked(self) -> list[str]:
+        return lines(git(self.root, "ls-files", "--others", "--exclude-standard")) if self.includes_untracked() else []
+
     # Files changed in the scope of this run (relative paths, POSIX separators).
     def changed_files(self) -> list[str]:
         if self._changed is not None:
             return self._changed
-        a = self.args
-        files: set[str] = set()
-        if getattr(a, "staged", False):
-            files.update(lines(git(self.root, "diff", "--cached", "--name-only", "--diff-filter=ACMRD")))
-        elif getattr(a, "range", None):
-            files.update(lines(git(self.root, "diff", "--name-only", a.range)))
-        else:
-            if self.base:
-                files.update(lines(git(self.root, "diff", "--name-only", f"{self.base}...HEAD")))
-            if not self.ci:
-                files.update(lines(git(self.root, "diff", "--name-only", "HEAD")))
-                files.update(lines(git(self.root, "ls-files", "--others", "--exclude-standard")))
+        files: set[str] = set(self.untracked())
+        spec = self.diff_spec()
+        if spec is not None:
+            files.update(lines(git(self.root, "diff", "-M", "--name-only", "--diff-filter=ACMRD", *spec)))
         self._changed = sorted(f for f in files if f)
         return self._changed
 
+    def deleted_files(self) -> list[str]:
+        """Really deleted files: a rename (even with edits, like a moved test) is not a deletion."""
+        spec = self.diff_spec()
+        if spec is None:
+            return []
+        out = git(self.root, "diff", "-M", "--name-status", "--diff-filter=D", *spec)
+        return [line.split("\t", 1)[1] for line in lines(out) if "\t" in line]
+
     def diff_text(self, unified: int = 0) -> str:
-        a = self.args
-        if getattr(a, "staged", False):
-            return git(self.root, "diff", "--cached", f"-U{unified}") or ""
-        if getattr(a, "range", None):
-            return git(self.root, "diff", f"-U{unified}", a.range) or ""
-        out = ""
-        if self.base:
-            out += git(self.root, "diff", f"-U{unified}", f"{self.base}...HEAD") or ""
-        if not self.ci:
-            out += git(self.root, "diff", f"-U{unified}", "HEAD") or ""
+        spec = self.diff_spec()
+        out = (git(self.root, "diff", "-M", f"-U{unified}", *spec) or "") if spec is not None else ""
+        for path in self.untracked():
+            # New files that were never `git add`ed: git diff ignores them, and --no-index exits 1 on a difference.
+            rc, text = git_raw(self.root, "diff", "--no-index", f"-U{unified}", "--", "/dev/null", path)
+            if rc in (0, 1) and text:
+                out += ("" if out.endswith("\n") or not out else "\n") + text
         return out
 
     def check_config(self, name: str) -> dict:
         return self.config.get("checks", {}).get(name, {})
 
     def required(self, name: str) -> bool:
-        return bool(self.check_config(name).get("required", False))
+        """A check missing from config.json is required: an unknown name must never turn UNAVAILABLE into a pass."""
+        checks = self.config.get("checks", {})
+        if name not in checks:
+            return True
+        return bool(checks[name].get("required", False))
 
     def timeout(self, name: str) -> int:
         return int(self.check_config(name).get("timeoutSeconds", self.config.get("defaultTimeoutSeconds", 1800)))
@@ -164,11 +185,22 @@ def lines(text: str | None) -> list[str]:
 
 def git(root: Path, *args: str) -> str | None:
     """stdout of a git command, or None when it fails (an empty string means success without output)."""
+    rc, out = git_raw(root, *args)
+    return out.strip() if rc == 0 else None
+
+
+def git_raw(root: Path, *args: str) -> tuple[int | None, str]:
+    """Return code and untouched stdout (no strip: porcelain output starts with significant spaces)."""
     try:
         proc = subprocess.run(["git", *args], cwd=root, capture_output=True, text=True, timeout=120)
     except (OSError, subprocess.TimeoutExpired):
-        return None
-    return proc.stdout.strip() if proc.returncode == 0 else None
+        return None, ""
+    return proc.returncode, proc.stdout
+
+
+def hidden(rel_path: str) -> bool:
+    """Dot directories (.tezca-trusted, .gradle, .git) are never project sources."""
+    return any(part.startswith(".") for part in rel_path.split("/")[:-1])
 
 
 def resolve_base(root: Path, config: dict, explicit: str | None) -> tuple[str | None, str]:
@@ -232,11 +264,41 @@ def gradle(ctx: Context, name: str, tasks: list[str], timeout: int, extra: list[
     cmd = [str(wrapper), "--console=plain", "--continue", f"--max-workers={g.get('maxWorkers', 2)}"]
     if ctx.ci:
         cmd.append("--no-daemon")
-    cmd += [*(extra or []), *tasks]
-    env = {}
+    cmd += [*memory_args(ctx), *(extra or []), *tasks]
+    return run_tool(ctx, name, cmd, timeout)
+
+
+def memory_args(ctx: Context) -> list[str]:
+    """Heap limits for the JVMs that do the work. GRADLE_OPTS only sizes the client: the build runs in the
+    daemon (a single-use one with --no-daemon), which takes org.gradle.jvmargs, and Kotlin compiles in its own
+    daemon (kotlin.daemon.jvmargs). Command-line values win over gradle.properties; the project's other JVM
+    flags (encoding, metaspace, GC) are kept and only its -Xmx is replaced."""
+    g = ctx.config.get("gradle", {})
+    props = read_properties(ctx.root / "gradle.properties")
+    args = []
     if g.get("jvmArgs"):
-        env["GRADLE_OPTS"] = (os.environ.get("GRADLE_OPTS", "") + " " + g["jvmArgs"]).strip()
-    return run_tool(ctx, name, cmd, timeout, env)
+        keep = [t for t in props.get("org.gradle.jvmargs", "").split() if not t.startswith(("-Xmx", "-Xms"))]
+        args.append("-Dorg.gradle.jvmargs=" + " ".join(g["jvmArgs"].split() + keep))
+    if g.get("kotlinCompilerStrategy"):
+        # in-process: Kotlin compiles inside the (already capped) Gradle daemon, so no second large JVM starts.
+        args.append(f"-Pkotlin.compiler.execution.strategy={g['kotlinCompilerStrategy']}")
+    if g.get("kotlinDaemonJvmArgs"):
+        keep = [t for t in props.get("kotlin.daemon.jvmargs", "").split() if not t.startswith(("-Xmx", "-Xms"))]
+        args.append("-Pkotlin.daemon.jvmargs=" + " ".join(g["kotlinDaemonJvmArgs"].split() + keep))
+    return args
+
+
+def read_properties(path: Path) -> dict[str, str]:
+    out: dict[str, str] = {}
+    if not path.exists():
+        return out
+    for raw in path.read_text(encoding="utf-8").splitlines():
+        line = raw.strip()
+        if not line or line.startswith(("#", "!")) or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        out[key.strip()] = value.strip()
+    return out
 
 
 def tail(text: str, n: int = 40) -> str:
@@ -292,16 +354,31 @@ def scoped_module_tasks(ctx: Context, task: str) -> tuple[list[str], str]:
 # ---------------------------------------------------------------------------------------------
 # Baseline: findings recorded on purpose for existing code; they are reported but never block.
 # ---------------------------------------------------------------------------------------------
-def load_baseline(ctx: Context) -> set[str]:
+# Policy findings judge the change itself (protected files, suppressions, deleted tests): a baseline can
+# never accept them, or a pull request could approve itself by adding one.
+NEVER_BASELINED = {"policy"}
+
+
+def load_baseline(ctx: Context) -> dict[str, int]:
+    """{finding key: accepted occurrences}. Older files list bare keys, which accept one occurrence each."""
     f = ctx.root / TOOLS_DIR / "baseline" / "findings.json"
     if not f.exists():
-        return set()
-    return set(json.loads(f.read_text(encoding="utf-8")).get("keys", []))
+        return {}
+    data = json.loads(f.read_text(encoding="utf-8"))
+    counts = {k: 1 for k in data.get("keys", [])}
+    counts.update({k: int(v) for k, v in data.get("counts", {}).items()})
+    return counts
 
 
-def apply_baseline(ctx: Context, result: CheckResult, baseline: set[str]) -> None:
-    for finding in result.findings:
-        if finding.key() in baseline:
+def apply_baseline(ctx: Context, result: CheckResult, baseline: dict[str, int]) -> None:
+    if result.check in NEVER_BASELINED or not baseline:
+        return
+    used: dict[str, int] = {}
+    # Stable order, so the occurrences beyond the recorded count are the ones reported as new.
+    for finding in sorted(result.findings, key=lambda f: (f.path or "", f.line or 0, f.message)):
+        k = finding.key()
+        if used.get(k, 0) < baseline.get(k, 0):
+            used[k] = used.get(k, 0) + 1
             finding.baselined = True
     if result.status == FAIL and result.findings and all(f.baselined for f in result.findings):
         result.status = PASS
@@ -317,10 +394,17 @@ def check_lint(ctx: Context) -> CheckResult:
     if not tasks:
         res.status, res.notes = NA, ["no Kotlin module touched"]
         return res
+    selected = [(gpath, d) for gpath, d in kotlin_modules(ctx) if f"{gpath}:detekt" in tasks]
+    for _, d in selected:
+        # A stale report from an earlier run must never stand in for this one.
+        (d / "build" / "reports" / "detekt" / "detekt.xml").unlink(missing_ok=True)
     rc, out = gradle(ctx, "lint", tasks, ctx.timeout("lint"))
-    for gpath, d in kotlin_modules(ctx):
+    missing: list[str] = []
+    for gpath, d in selected:
         report = d / "build" / "reports" / "detekt" / "detekt.xml"
-        if f"{gpath}:detekt" not in tasks or not report.exists():
+        if not report.exists():
+            if has_kotlin_sources(d):
+                missing.append(gpath)
             continue
         res.artifacts.append(report.relative_to(ctx.root).as_posix())
         for file_el in ET.parse(report).getroot().iter("file"):
@@ -331,12 +415,21 @@ def check_lint(ctx: Context) -> CheckResult:
     if rc is None:
         res.status = FAIL
         res.findings.append(Finding("KMP-RUN-002", f"lint timed out after {ctx.timeout('lint')}s"))
-    elif res.findings:
+        return res
+    for gpath in missing:
+        # "Nothing was analyzed" is not "all good": a disabled or skipped detekt task leaves no report.
+        res.findings.append(Finding("KMP-RUN-003", f"detekt left no report for {gpath}, which has Kotlin sources "
+                                    "(task disabled, skipped or failed before reporting)", evidence=tail(out, 15)))
+    if res.findings:
         res.status = FAIL
     elif rc != 0:
         res.status = FAIL
         res.findings.append(Finding("KMP-RUN-003", "detekt failed without a report", evidence=tail(out)))
     return res
+
+
+def has_kotlin_sources(module_dir: Path) -> bool:
+    return any(module_dir.glob("src/*/kotlin/**/*.kt"))
 
 
 def check_architecture(ctx: Context) -> CheckResult:
@@ -417,7 +510,8 @@ def check_tests(ctx: Context, platform_name: str) -> CheckResult:
 def guess_test_path(ctx: Context, classname: str) -> str | None:
     simple = classname.split(".")[-1]
     for f in ctx.root.glob(f"**/src/*Test/kotlin/**/{simple}.kt"):
-        return rel(ctx, str(f))
+        if not hidden(rel(ctx, str(f))):
+            return rel(ctx, str(f))
     return None
 
 
@@ -425,12 +519,15 @@ def check_coverage(ctx: Context) -> CheckResult:
     cfg = ctx.check_config("coverage")
     res = CheckResult("coverage", PASS, ctx.required("coverage"), "kover", ctx.config["versions"].get("kover", ""))
     res.notes.append("Kover measures JVM bytecode only (commonMain/androidMain via host tests); Kotlin/Native is not measured")
+    for _, d in kotlin_modules(ctx):
+        (d / "build/reports/kover/report.xml").unlink(missing_ok=True)   # never read a stale report
     rc, out = gradle(ctx, "coverage", ["koverXmlReport"], ctx.timeout("coverage"))
     if rc is None:
         res.status = FAIL
         res.findings.append(Finding("KMP-RUN-002", f"coverage timed out after {ctx.timeout('coverage')}s"))
         return res
-    reports = [d / "build/reports/kover/report.xml" for _, d in kotlin_modules(ctx) if (d / "build/reports/kover/report.xml").exists()]
+    reported = {gpath: d / "build/reports/kover/report.xml" for gpath, d in kotlin_modules(ctx) if (d / "build/reports/kover/report.xml").exists()}
+    reports = list(reported.values())
     if not reports:
         res.status = UNAVAILABLE
         res.findings.append(Finding("KMP-RUN-003", "no Kover XML report was produced", evidence=tail(out)))
@@ -460,9 +557,20 @@ def check_coverage(ctx: Context) -> CheckResult:
                     diff_missed.append((path, n))
     res.metrics.update({"changedExecutableLines": exec_lines, "changedCoveredLines": covered,
                         "diffCoverage": pct(covered, exec_lines), "base": ctx.base, "unmeasuredFiles": unmeasured})
+    unreported = sorted({m for m in (module_of(ctx, f) for f in unmeasured) if m and m not in reported})
+    for m in unreported:
+        files = [f for f in unmeasured if module_of(ctx, f) == m]
+        res.findings.append(Finding("KMP-RUN-003", f"{m} has changed production code but Kover produced no report for it, "
+                                    "so its changed lines were not measured", files[0]))
+    if unmeasured:
+        # Files absent from a report that exists are usually declarations without executable lines (interfaces).
+        res.notes.append(f"changed files without coverage data: {', '.join(unmeasured[:20])}"
+                         + (f" (+{len(unmeasured) - 20} more)" if len(unmeasured) > 20 else ""))
     minimum = float(cfg.get("diffMinPercent", 70))
     if ctx.base is None and ctx.scope == "changed":
         res.notes.append(ctx.base_note)
+    if unreported:
+        res.status = FAIL
     if exec_lines == 0:
         res.notes.append("no changed executable JVM lines: diff coverage is not applicable")
     elif pct(covered, exec_lines) < minimum:
@@ -487,7 +595,7 @@ def parse_jacoco(ctx: Context, reports: list[Path]) -> tuple[dict[str, dict[int,
     sources: dict[str, list[str]] = {}
     for f in ctx.root.glob("**/src/*/kotlin/**/*.kt"):
         r = rel(ctx, str(f))
-        if "/build/" in r:
+        if "/build/" in r or hidden(r):
             continue
         sources.setdefault(f.name, []).append(r)
     result: dict[str, dict[int, bool]] = {}
@@ -666,7 +774,7 @@ def check_dependencies(ctx: Context) -> CheckResult:
                 res.findings.append(Finding("KMP-DEP-001", f"dynamic or ranged version: {line.strip()}", "gradle/libs.versions.toml", i))
     for build in ctx.root.glob("**/*.gradle.kts"):
         r = rel(ctx, str(build))
-        if "/build/" in "/" + r:
+        if "/build/" in "/" + r or hidden(r):
             continue
         for i, line in enumerate(build.read_text(encoding="utf-8").splitlines(), 1):
             if HARDCODED_DEP.search(line):
@@ -694,6 +802,38 @@ def check_dependencies(ctx: Context) -> CheckResult:
 
 
 SUPPRESSION = re.compile(r"@(file:)?Suppress(Warnings|Lint)?\b|@Ignore\b|ktlint-disable|detekt:disable|NOSONAR|@Disabled\b")
+# Suppressions the Tezca templates themselves generate. Exact text only; anything else needs a human.
+ALLOWED_SUPPRESSIONS = (
+    '@Suppress("KotlinNoActualForExpect")',   # Room's expect RoomDatabaseConstructor (make-database, CoreDatabase)
+)
+WIRING_MARKERS = ("tezca-quality", "kmp.quality", "KmpQualityConventionPlugin")
+
+
+def new_suppression(line: str) -> bool:
+    for allowed in ALLOWED_SUPPRESSIONS:
+        line = line.replace(allowed, "")
+    return bool(SUPPRESSION.search(line))
+
+
+def wiring(text: str | None) -> str | None:
+    """The validators' wiring in a build file: the tezca-quality:begin/end block, or the lines that mention it."""
+    if not text:
+        return None
+    m = re.search(r"//\s*tezca-quality:begin.*?//\s*tezca-quality:end", text, re.S)
+    if m:
+        return m.group(0).strip()
+    picked = []
+    body = text.splitlines()
+    for i, line in enumerate(body):
+        if any(marker in line for marker in WIRING_MARKERS):
+            picked.append(line.strip())
+            # register("kmpQuality") { id = ...; implementationClass = ... }: keep the registration body too.
+            if "register(" in line and "{" in line:
+                for nxt in body[i + 1:i + 4]:
+                    picked.append(nxt.strip())
+                    if nxt.strip() == "}":
+                        break
+    return "\n".join(picked) or None
 
 
 def check_policy(ctx: Context) -> CheckResult:
@@ -712,18 +852,32 @@ def check_policy(ctx: Context) -> CheckResult:
     for f in changed:
         if not bootstrap and any(fnmatch.fnmatch(f, pat) for pat in protected):
             res.findings.append(Finding("KMP-POL-001", "protected quality file changed; it needs a human review (label quality-policy-approved in CI)", f))
+    if not bootstrap and ctx.base:
+        # Build files stay editable, but the block that wires the gates into the build is policy.
+        for f in ctx.config.get("protectedBlocks", ["build.gradle.kts", "settings.gradle.kts", "build-logic/convention/build.gradle.kts"]):
+            before = wiring(git(ctx.root, "show", f"{ctx.base}:{f}"))
+            if before is None or f not in changed:
+                continue
+            target = ctx.root / f
+            if getattr(ctx.args, "staged", False):
+                now_text = git(ctx.root, "show", f":{f}")
+            elif ctx.ci or getattr(ctx.args, "range", None):
+                now_text = git(ctx.root, "show", f"HEAD:{f}")
+            else:
+                now_text = target.read_text(encoding="utf-8") if target.exists() else None
+            if wiring(now_text) != before:
+                res.findings.append(Finding("KMP-POL-004", "the quality wiring in this build file changed (tezca-quality block or "
+                                            "kmp.quality registration); it needs a human review", f))
+    for deleted in ctx.deleted_files():
+        if re.search(r"/src/[A-Za-z0-9]*Test/", "/" + deleted):
+            res.findings.append(Finding("KMP-POL-003", "test file deleted", deleted))
     current = None
     for line in ctx.diff_text(0).splitlines():
         if line.startswith("+++ "):
             current = line[6:] if line.startswith("+++ b/") else None
             continue
-        if line.startswith("--- a/"):
-            deleted_candidate = line[6:]
-            if re.search(r"/src/[A-Za-z0-9]*Test/", "/" + deleted_candidate) and not (ctx.root / deleted_candidate).exists():
-                res.findings.append(Finding("KMP-POL-003", "test file deleted", deleted_candidate))
-            continue
         if current and line.startswith("+") and not line.startswith("+++") and current.endswith((".kt", ".kts")):
-            if SUPPRESSION.search(line):
+            if new_suppression(line):
                 res.findings.append(Finding("KMP-POL-002", f"new suppression or ignored test: {line[1:].strip()[:160]}", current))
     seen = set()
     res.findings = [f for f in res.findings if not (f.key() in seen or seen.add(f.key()))]
@@ -754,7 +908,7 @@ def check_apple_build(ctx: Context) -> CheckResult:
 
 def check_sonar(ctx: Context) -> CheckResult:
     cfg = ctx.config.get("sonar", {})
-    res = CheckResult("sonar", PASS, True, "sonarqube-gradle", ctx.config["versions"].get("sonarqube", ""))
+    res = CheckResult("sonar", PASS, ctx.required("sonar"), "sonarqube-gradle", ctx.config["versions"].get("sonarqube", ""))
     if os.environ.get("GITHUB_EVENT_NAME") == "pull_request":
         res.status = NA
         res.notes.append("SonarQube Community analyzes main only; there is no Sonar PR gate (see tools/quality/README.md)")
@@ -798,29 +952,32 @@ def to_int(v: str | None) -> int | None:
 # ---------------------------------------------------------------------------------------------
 # Commands
 # ---------------------------------------------------------------------------------------------
-def pipeline(ctx: Context, command: str) -> list:
+Step = tuple  # (report name, config.json key that decides "required", function)
+
+
+def pipeline(ctx: Context, command: str) -> list[Step]:
     p = ctx.platform
-    fast = [check_lint, check_architecture, check_dependencies, check_policy]
+    tests = ("test" if p == "linux" else f"test-{p}", "test", lambda c: check_tests(c, p))
+    fast = [("lint", "lint", check_lint), ("architecture", "architecture", check_architecture),
+            ("dependencies", "dependencies", check_dependencies), ("policy", "policy", check_policy)]
+    if p == "apple" and command in ("check", "ci", "weekly"):
+        return [tests, ("apple-build", "test", check_apple_build)]
     if command == "quick":
         return fast
     if command in ("check", "ci"):
-        if p == "apple":
-            return [lambda c: check_tests(c, "apple"), check_apple_build]
-        slow = [lambda c: check_tests(c, "linux"), check_coverage, check_snapshots]
+        slow = [tests, ("coverage", "coverage", check_coverage), ("snapshots", "snapshots", check_snapshots)]
         if ctx.check_config("mutation").get("runOn", "weekly") in ("ci", "check") or ctx.required("mutation"):
-            slow.append(check_mutation)
+            slow.append(("mutation", "mutation", check_mutation))
         return fast + slow
     if command == "weekly":
-        if p == "apple":
-            return [lambda c: check_tests(c, "apple"), check_apple_build]
-        return fast + [lambda c: check_tests(c, "linux"), check_coverage, check_mutation, check_snapshots]
+        return fast + [tests, ("coverage", "coverage", check_coverage), ("mutation", "mutation", check_mutation),
+                       ("snapshots", "snapshots", check_snapshots)]
     single = {
-        "architecture": [check_architecture], "lint": [check_lint], "dependencies": [check_dependencies],
-        "policy": [check_policy], "coverage": [check_coverage], "mutation": [check_mutation],
-        "snapshots": [check_snapshots], "sonar": [check_sonar],
-        "test": [lambda c: check_tests(c, p)],
+        "architecture": fast[1], "lint": fast[0], "dependencies": fast[2], "policy": fast[3],
+        "coverage": ("coverage", "coverage", check_coverage), "mutation": ("mutation", "mutation", check_mutation),
+        "snapshots": ("snapshots", "snapshots", check_snapshots), "sonar": ("sonar", "sonar", check_sonar), "test": tests,
     }
-    return single[command]
+    return [single[command]]
 
 
 def run_command(ctx: Context, command: str) -> int:
@@ -829,13 +986,12 @@ def run_command(ctx: Context, command: str) -> int:
         ctx.scope = "full"
     baseline = load_baseline(ctx)
     results: list[CheckResult] = []
-    for check in pipeline(ctx, command):
+    for name, config_key, check in pipeline(ctx, command):
         t0 = time.time()
         try:
             result = check(ctx)
         except ToolMissing as exc:
-            name = getattr(check, "__name__", "check").replace("check_", "")
-            result = CheckResult(name, UNAVAILABLE, ctx.required(name), notes=[str(exc)],
+            result = CheckResult(name, UNAVAILABLE, ctx.required(config_key), notes=[str(exc)],
                                  findings=[Finding("KMP-RUN-001", f"required tool missing: {exc}")])
         result.durationMs = int((time.time() - t0) * 1000)
         if result.scope == "full" and ctx.scope != "full" and result.check in ("policy",):
@@ -900,13 +1056,16 @@ def print_result(r: CheckResult) -> None:
 def cmd_baseline(ctx: Context) -> int:
     """Records current findings of lint/architecture/dependencies as accepted debt (needs human approval)."""
     results = [check_architecture(ctx), check_dependencies(ctx)]
-    keys = sorted({f.key() for r in results for f in r.findings})
+    counts: dict[str, int] = {}
+    for f in (f for r in results for f in r.findings if not f.ruleId.startswith("KMP-RUN-")):
+        counts[f.key()] = counts.get(f.key(), 0) + 1
     out = ctx.root / TOOLS_DIR / "baseline" / "findings.json"
     out.parent.mkdir(parents=True, exist_ok=True)
-    write_json(out, {"schemaVersion": 1, "commit": ctx.commit, "createdAt": _dt.date.today().isoformat(),
-                     "note": "Accepted debt. Shrink it with a remediation plan; never grow it to make a check pass.", "keys": keys})
+    write_json(out, {"schemaVersion": 2, "commit": ctx.commit, "createdAt": _dt.date.today().isoformat(),
+                     "note": "Accepted debt: occurrences per finding. Shrink it with a remediation plan; never grow it to make a check pass.",
+                     "counts": dict(sorted(counts.items()))})
     rc, _ = gradle(ctx, "baseline", ["detektBaseline"], ctx.timeout("lint"))
-    print(f"[quality] baseline written: {len(keys)} architecture/dependency findings; detekt baseline rc={rc}")
+    print(f"[quality] baseline written: {sum(counts.values())} architecture/dependency findings; detekt baseline rc={rc}")
     print("[quality] tools/quality/baseline/ is protected: commit it in its own PR for human review.")
     return 0
 
@@ -936,11 +1095,20 @@ def state_dir(root: Path) -> Path:
 def fingerprint(root: Path) -> str:
     h = hashlib.sha256()
     h.update((git(root, "rev-parse", "HEAD") or "").encode())
-    status = git(root, "status", "--porcelain", "--untracked-files=all") or ""
-    for line in sorted(status.splitlines()):
-        path = line[3:].split(" -> ")[-1]
+    _, status = git_raw(root, "status", "--porcelain", "-z", "--untracked-files=all")
+    entries, fields, i = [], status.split("\0"), 0
+    while i < len(fields):
+        entry = fields[i]
+        i += 1
+        if len(entry) < 4:
+            continue
+        if entry[0] in "RC":
+            i += 1   # -z puts a rename's original path in the next field
+        entries.append(entry)
+    for entry in sorted(entries):
+        path = entry[3:]
         if RELEVANT.search(path) and not path.startswith(REPORT_DIR):
-            h.update(line.encode())
+            h.update(entry.encode())
             f = root / path
             if f.is_file():
                 h.update(hashlib.sha256(f.read_bytes()).digest())
@@ -1030,19 +1198,42 @@ def hook_stop(root: Path, agent: str) -> int:
 def hook_pre_tool(root: Path) -> int:
     """Claude/Codex PreToolUse guard: edits to protected quality files need a human (not a sandbox)."""
     data = read_hook_input()
-    tool_input = data.get("tool_input", {}) or {}
-    target = tool_input.get("file_path") or tool_input.get("path") or ""
-    if not target:
-        return 0
-    try:
-        relp = Path(target).resolve().relative_to(root.resolve()).as_posix()
-    except ValueError:
-        return 0
     cfg = json.loads((root / TOOLS_DIR / "config.json").read_text(encoding="utf-8"))
-    if any(fnmatch.fnmatch(relp, pat) for pat in cfg.get("protectedPaths", [])):
-        print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
-                                                 "permissionDecisionReason": f"{relp} is a protected quality policy file. Fix the code instead, or ask the user to change the policy."}}))
+    for target in edit_targets(data.get("tool_input", {})):
+        path = Path(target) if os.path.isabs(target) else Path(data.get("cwd") or root) / target
+        try:
+            relp = path.resolve().relative_to(root.resolve()).as_posix()
+        except ValueError:
+            continue
+        if any(fnmatch.fnmatch(relp, pat) for pat in cfg.get("protectedPaths", [])):
+            print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
+                                                     "permissionDecisionReason": f"{relp} is a protected quality policy file. Fix the code instead, or ask the user to change the policy."}}))
+            return 0
     return 0
+
+
+PATCH_HEADER = re.compile(r"^\*\*\* (?:Add|Update|Delete) File: (.+?)\s*$|^\*\*\* Move to: (.+?)\s*$|^(?:\+\+\+|---) [ab]/(.+?)\s*$", re.M)
+
+
+def edit_targets(tool_input) -> list[str]:
+    """Paths a tool call may write: path-like fields (file_path, path, paths, notebook_path...) and the file
+    headers of any patch text (Codex apply_patch, unified diffs), wherever the tool puts them."""
+    found: list[str] = []
+
+    def walk(value, key: str = "") -> None:
+        if isinstance(value, dict):
+            for k, v in value.items():
+                walk(v, k)
+        elif isinstance(value, list):
+            for v in value:
+                walk(v, key)
+        elif isinstance(value, str):
+            if key.endswith("path") or key in ("paths", "file", "files", "filename"):
+                found.append(value)
+            for m in PATCH_HEADER.finditer(value):
+                found.append(next(g for g in m.groups() if g))
+    walk(tool_input or {})
+    return [f for f in found if f and f != "/dev/null"]
 
 
 def hook_git(root: Path, which: str) -> int:
@@ -1057,8 +1248,10 @@ def hook_git(root: Path, which: str) -> int:
             ranges.append(f"{remote_sha}..{local_sha}" if not set(remote_sha) == {"0"} else None)
     if not ranges:
         return 0
-    args = ["check"] + (["--range", ranges[0]] if ranges[0] else [])
-    return subprocess.call(quality + args, cwd=root)
+    rc = 0
+    for r in dict.fromkeys(ranges):   # every pushed ref; a new branch (None) is checked against the merge base
+        rc = max(rc, subprocess.call(quality + ["check"] + (["--range", r] if r else []), cwd=root))
+    return rc
 
 
 # ---------------------------------------------------------------------------------------------
@@ -1072,20 +1265,37 @@ def find_root(start: Path) -> Path | None:
 
 
 def overlay_trusted(root: Path, trusted: Path, approved: bool) -> list[str]:
-    """CI: protected policy files come from the trusted base checkout, not from the pull request."""
+    """CI: protected policy files come from the trusted base checkout, not from the pull request.
+
+    The trusted checkout holds tools/quality/ (sparse). Without approval, every protected file there is
+    restored from the base, and protected files under tools/quality/ that the base doesn't have (a baseline
+    or detekt baseline added by the pull request) are removed, so the run is judged by the base policy only."""
     changed = []
     cfg = json.loads((trusted / TOOLS_DIR / "config.json").read_text(encoding="utf-8"))
     patterns = [p for p in cfg.get("protectedPaths", []) if not p.startswith(".")]
+
+    def protected(relp: str) -> bool:
+        return "/build/" not in "/" + relp and any(fnmatch.fnmatch(relp, pat) for pat in patterns)
+
+    trusted_files = set()
     for src in sorted(p for p in trusted.rglob("*") if p.is_file()):
         relp = src.relative_to(trusted).as_posix()
-        if "/build/" in "/" + relp or not any(fnmatch.fnmatch(relp, pat) for pat in patterns):
+        if not protected(relp):
             continue
+        trusted_files.add(relp)
         dst = root / relp
         if not dst.exists() or dst.read_bytes() != src.read_bytes():
             changed.append(relp)
             if not approved:
                 dst.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(src, dst)
+    scope = TOOLS_DIR.as_posix()
+    ours = lines(git(root, "ls-files", "--cached", "--others", "--exclude-standard", "--", scope))
+    for relp in ours:
+        if relp.startswith(scope + "/") and protected(relp) and relp not in trusted_files and (root / relp).is_file():
+            changed.append(relp)
+            if not approved:
+                (root / relp).unlink()
     return changed
 
 
@@ -1138,7 +1348,7 @@ def main(argv: list[str] | None = None) -> int:
         replaced = overlay_trusted(root, args.trusted.resolve(), approved)
         if replaced:
             print(f"[quality] protected files differ from the trusted base: {', '.join(replaced)}"
-                  + ("" if approved else " (the base versions are used; KMP-POL-001 reports the change)"))
+                  + ("" if approved else " (the base versions are used, files the base lacks are ignored; KMP-POL-001 reports the change)"))
     ctx = Context(root, args)
     if args.command == "explain":
         return cmd_explain(ctx, args.rule)

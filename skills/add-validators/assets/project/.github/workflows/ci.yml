@@ -18,15 +18,37 @@ concurrency:
 
 env:
   TEZCA_QUALITY_CI: "true"
-  # Policy changes (tools/quality/**, workflows, thresholds) need a code owner's label.
-  TEZCA_POLICY_APPROVED: ${{ contains(github.event.pull_request.labels.*.name, 'quality-policy-approved') }}
+  # Policy changes (tools/quality/**, workflows, thresholds, wiring) need a code owner's label. The label approves
+  # the commits it was added to: a new push (synchronize) is never approved, and the policy-label job removes it.
+  # Pushes to main/dev take the approval from the merged pull request (see "Policy approval of the merged PR").
+  TEZCA_POLICY_APPROVED: ${{ github.event_name == 'pull_request' && github.event.action != 'synchronize' && contains(github.event.pull_request.labels.*.name, 'quality-policy-approved') }}
   BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
 
 jobs:
+  policy-label:
+    name: Reset policy approval on new commits
+    if: github.event_name == 'pull_request' && github.event.action == 'synchronize' && contains(github.event.pull_request.labels.*.name, 'quality-policy-approved')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write
+      pull-requests: write
+    steps:
+      - name: Remove quality-policy-approved (a code owner re-adds it after reviewing the new commits)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          gh api -X DELETE "repos/$GITHUB_REPOSITORY/issues/$PR/labels/quality-policy-approved" >/dev/null \
+            || echo "::warning::Could not remove the label (fork PRs get a read-only token). This run is not approved anyway; remove it by hand."
+
   linux:
     name: Quality (Linux)
     runs-on: [self-hosted, linux, x64, tezca-quality]
     timeout-minutes: 90
+    permissions:
+      contents: read
+      pull-requests: read
     steps:
       - name: Checkout
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -48,15 +70,46 @@ jobs:
       - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
         with:
           cache-read-only: ${{ github.event_name == 'pull_request' }}
-      - name: ./quality ci --platform linux
+      - name: Policy approval of the merged PR
+        id: push-policy
+        if: github.event_name == 'push'
+        shell: python3 -I {0}
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
+          # A push to main/dev re-checks the policy against the previous commit. A policy change is approved only
+          # when the pull request that brought this commit was merged into this branch with the label on it.
+          import json, os, urllib.request
+          url = f"{os.environ['GITHUB_API_URL']}/repos/{os.environ['GITHUB_REPOSITORY']}/commits/{os.environ['GITHUB_SHA']}/pulls"
+          req = urllib.request.Request(url, headers={"Authorization": f"Bearer {os.environ['GH_TOKEN']}",
+                                                     "Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28"})
+          approved = False
+          try:
+              with urllib.request.urlopen(req, timeout=30) as resp:
+                  pulls = json.load(resp)
+              branch = os.environ["GITHUB_REF_NAME"]
+              approved = any(pr.get("merged_at") and pr["base"]["ref"] == branch
+                             and "quality-policy-approved" in [l["name"] for l in pr.get("labels", [])] for pr in pulls)
+          except Exception as exc:  # no approval is the safe answer; policy then reports the change
+              print(f"::warning::Could not read the pull request for this commit ({exc}); policy changes count as not approved.")
+          with open(os.environ["GITHUB_OUTPUT"], "a") as fh:
+              fh.write(f"approved={'true' if approved else 'false'}\n")
+          print(f"policy approved by the merged pull request: {approved}")
+      - name: ./quality ci --platform linux
+        env:
+          PUSH_POLICY_APPROVED: ${{ steps.push-policy.outputs.approved }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          if [ "$EVENT" = push ]; then export TEZCA_POLICY_APPROVED="${PUSH_POLICY_APPROVED:-false}"; fi
           ENGINE=tools/quality/quality.py; TRUSTED=()
           if [ -f .tezca-trusted/tools/quality/quality.py ]; then
             ENGINE=.tezca-trusted/tools/quality/quality.py; TRUSTED=(--trusted .tezca-trusted)
-          else
+          elif [ "$EVENT" = pull_request ]; then
             echo "::warning::No trusted quality policy on the base branch: this PR introduces it, so the PR's own copy runs. A code owner must review it."
           fi
           BASE_ARGS=(); if [ -n "${BASE_SHA}" ] && [ "${BASE_SHA}" != "0000000000000000000000000000000000000000" ]; then BASE_ARGS=(--base "${BASE_SHA}"); fi
+          # A manual run has no "before" commit: check the whole project instead of an empty diff.
+          if [ "$EVENT" = workflow_dispatch ]; then BASE_ARGS=(--full); fi
           python3 -I "$ENGINE" --root "$PWD" ci --platform linux "${TRUSTED[@]}" "${BASE_ARGS[@]}"
       - name: Summary
         if: always()
@@ -96,6 +149,14 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+      - name: Trusted policy from the base branch
+        if: github.event_name == 'pull_request'
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: .tezca-trusted
+          sparse-checkout: tools/quality
+          persist-credentials: false
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
@@ -104,7 +165,13 @@ jobs:
         with:
           cache-read-only: ${{ github.event_name == 'pull_request' }}
       - name: ./quality ci --platform apple
-        run: ./quality ci --platform apple
+        run: |
+          # Same rule as Linux: the base branch's engine and config judge the PR (its test tasks can't be emptied).
+          ENGINE=tools/quality/quality.py; TRUSTED=()
+          if [ -f .tezca-trusted/tools/quality/quality.py ]; then
+            ENGINE=.tezca-trusted/tools/quality/quality.py; TRUSTED=(--trusted .tezca-trusted)
+          fi
+          python3 -I "$ENGINE" --root "$PWD" ci --platform apple "${TRUSTED[@]}"
       - name: Upload reports
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -119,7 +186,7 @@ jobs:
   sonar:
     name: SonarQube (main)
     needs: linux
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
     runs-on: [self-hosted, linux, x64, tezca-quality]
     timeout-minutes: 45
     steps:
@@ -142,6 +209,7 @@ jobs:
     name: Quality gate
     if: always()
     needs: [linux, apple, sonar]
+    # Release gates (verify-quality in dev.yml/release.yml) only accept this job from push runs.
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -166,7 +234,7 @@ jobs:
               echo "::error::Apple checks UNAVAILABLE: register the tezca-apple runner and set TEZCA_APPLE_RUNNER=enabled, or have a maintainer set TEZCA_APPLE_ALLOW_UNAVAILABLE=true."; fail=1
             fi
           fi
-          if [ "$EVENT" = push ] && [ "$REF" = refs/heads/main ]; then
+          if { [ "$EVENT" = push ] || [ "$EVENT" = workflow_dispatch ]; } && [ "$REF" = refs/heads/main ]; then
             [ "$(result sonar)" = success ] || { echo "::error::SonarQube is $(result sonar)"; fail=1; }
           fi
           exit $fail

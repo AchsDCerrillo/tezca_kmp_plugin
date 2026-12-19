@@ -37,7 +37,7 @@ a check that couldn't run is never reported as a pass. `NOT_APPLICABLE` always s
 | lint (detekt 1.23.8 + ktlint) | yes | no type resolution; dispatcher and cancellation rules live in Konsist instead |
 | architecture (Konsist 0.18.1) | yes | rules KMP-ARCH-001..015, see `rules.json` |
 | dependencies | yes | catalog only, no dynamic versions, Dependabot, actions pinned to SHAs |
-| policy | yes | protected files, new suppressions, deleted tests |
+| policy | yes | protected files, the tezca-quality wiring in build files, new suppressions, deleted tests (moves are fine). Never covered by the baseline |
 | test | yes | JVM host tests on Linux; iOS simulator tests on the Mac runner |
 | coverage (Kover 0.9.11) | yes | changed executable JVM lines vs the merge base: app 70%, SDK 90%. Global coverage is informative. Kotlin/Native is not measured |
 | mutation (MutKt) | no, UNAVAILABLE | MutKt 0.6.1 doesn't support KMP Android library modules; see `config.json` |
@@ -58,20 +58,33 @@ snapshots, global coverage) is a policy change: measure first, then approve.
    private project with the key in `config.json` (`sonar.projectKey`), assign the quality gate
    (`Tezca Mobile` or `Tezca SDK`) and the `Tezca Kotlin` profile, generate an analysis token for this
    project only. Add it as the secret `SONAR_TOKEN` and the URL as the variable `SONAR_HOST_URL`.
-3. **Protection.** Make `Quality gate` a required status check on `main` (and `dev`), require code
-   owner review, and protect the paths in `.github/CODEOWNERS`. CODEOWNERS alone blocks nothing:
-   it needs branch protection or a ruleset, and private repositories need a plan that supports them.
-   Create the label `quality-policy-approved` and let only maintainers apply it.
-4. **Release.** `dev.yml` and `release.yml` wait for the `Quality gate` check on the exact commit
-   (release: the commit must be on `main`). Protect `v*` tags and the release environments.
+3. **Protection (required for the guarantee).** On `pull_request`, GitHub runs the workflow from the
+   PR's merge commit, so a PR can rewrite `ci.yml` itself and report a green `Quality gate`. The checks
+   in this folder can't stop that; only a ruleset or branch protection on `main` (and `dev`) can:
+   require the `Quality gate` status check, require pull requests, require code owner review, and keep
+   `.github/CODEOWNERS` (installed with `--codeowner`) covering `.github/`, `tools/quality/`, `quality`
+   and the build files that wire the gates in. CODEOWNERS alone blocks nothing, and private repositories
+   need a plan that supports rulesets. Without this, the gates guide agents but don't bind anyone.
+4. **Policy label.** Create the label `quality-policy-approved` and let only maintainers apply it. It
+   approves the commits that were there when it was added: a new push removes it (job
+   `policy-label`; on fork PRs, where the token is read-only, remove it by hand) and that run is never
+   approved. After a merge, the push run on `main`/`dev` takes the approval from the merged PR's labels.
+5. **Release.** `dev.yml` and `release.yml` wait for the `Quality gate` job of the CI run that the push
+   of that exact commit triggered (release: the commit must be on `main`). Pull request and manual
+   runs don't count. A manual run (`workflow_dispatch`) checks the whole project (`--full`) and, on
+   `main`, requires Sonar. Protect `v*` tags and the release environments.
+6. **Memory.** `config.json` → `gradle` caps the Gradle daemon (`-Dorg.gradle.jvmargs`, keeping the
+   project's other JVM flags) and compiles Kotlin in-process; `kotlinDaemonJvmArgs` applies if a project
+   uses the Kotlin daemon. Measure on the runner before changing them.
 
 ## Hooks (opt-in)
 
 Installed only when you ask (`add-validators --hooks claude,codex,git`). Claude Code: SessionStart
 adds context, Stop runs `./quality check` when code changed and sends failures back (two automatic
 rounds, then it reports), PreToolUse refuses edits to protected files. Codex: SessionStart and Stop,
-after each developer trusts `.codex/hooks.json`. Git: `pre-commit` runs `quick --staged`, `pre-push`
-runs `check` for the pushed commits; existing hooks are chained, never overwritten, and
+after each developer trusts `.codex/hooks.json`; its edit guard reads path fields and the file headers of
+`apply_patch` text, which is not yet verified in a real Codex session. Git: `pre-commit` runs `quick --staged`, `pre-push`
+runs `check` for every pushed ref; existing hooks are chained, never overwritten, and
 `core.hooksPath` is left alone. Hooks are not a sandbox and can be skipped: CI repeats everything.
 
 ## Out of scope

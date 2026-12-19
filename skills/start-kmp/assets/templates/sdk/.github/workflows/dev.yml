@@ -21,10 +21,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 100
     permissions:
-      checks: read
+      actions: read
       contents: read
     steps:
-      - name: Wait for the "Quality gate" check of CI on this exact commit
+      - name: Wait for the "Quality gate" of the push CI run on this exact commit
         env:
           GH_TOKEN: ${{ github.token }}
           SHA: ${{ github.sha }}
@@ -34,12 +34,19 @@ jobs:
             status=$(gh api "repos/$GITHUB_REPOSITORY/compare/main...$SHA" --jq .status)
             case "$status" in identical|behind) ;; *) echo "::error::$SHA is not on main ($status): release only commits that went through main"; exit 1;; esac
           fi
+          # Only CI runs triggered by a push count: a pull_request run can carry a rewritten ci.yml, and a manual
+          # (workflow_dispatch) run must not turn a red push gate green.
           for i in $(seq 1 180); do
-            conclusion=$(gh api "repos/$GITHUB_REPOSITORY/commits/$SHA/check-runs?check_name=Quality%20gate&per_page=100" \
-              --jq '[.check_runs[] | select(.app.slug == "github-actions")] | sort_by(.started_at) | last | .conclusion // ""')
+            run=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs?head_sha=$SHA&event=push&per_page=100" \
+              --jq '[.workflow_runs[] | select(.path == ".github/workflows/ci.yml")] | sort_by(.run_started_at) | last | .id // ""')
+            conclusion=""
+            if [ -n "$run" ]; then
+              conclusion=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/jobs?per_page=100" \
+                --jq '[.jobs[] | select(.name == "Quality gate")] | last | .conclusion // ""')
+            fi
             case "$conclusion" in
-              success) echo "Quality gate passed for $SHA"; exit 0 ;;
-              failure|cancelled|timed_out|action_required|skipped|neutral|stale) echo "::error::Quality gate is $conclusion for $SHA"; exit 1 ;;
+              success) echo "Quality gate passed for $SHA (push run $run)"; exit 0 ;;
+              failure|cancelled|timed_out|action_required|skipped|neutral|stale) echo "::error::Quality gate is $conclusion for $SHA (push run $run)"; exit 1 ;;
             esac
             sleep 30
           done

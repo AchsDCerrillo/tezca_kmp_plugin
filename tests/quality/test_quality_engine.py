@@ -124,6 +124,10 @@ class Project:
     def check(self, name: str) -> dict:
         return next(c for c in self.summary()["checks"] if c["check"] == name)
 
+    def check_after(self, _run, name: str) -> dict:
+        """The check's report (for assertion messages and to read a run's findings)."""
+        return self.check(name)
+
     def commit(self, msg: str = "change") -> None:
         git(self.dir, "add", "-A")
         git(self.dir, "commit", "-qm", msg)
@@ -421,6 +425,204 @@ class TrustedPolicyTest(unittest.TestCase):
             self.assertIn("KMP-POL-001", r.stdout)
         finally:
             p.cleanup()
+
+
+
+def run_trusted(p: Project, trusted: Path, *args: str, env: dict | None = None) -> subprocess.CompletedProcess:
+    return subprocess.run([sys.executable, "-I", str(trusted / "tools/quality/quality.py"), "--root", str(p.dir), *args,
+                           "--trusted", str(trusted)], cwd=p.dir, capture_output=True, text=True,
+                          env={**os.environ, "CI": "true", "TEZCA_POLICY_APPROVED": "", **(env or {})})
+
+
+class ReviewFixesTest(unittest.TestCase):
+    """Cases from the review of PR #1: each one was a false green or a false red."""
+
+    def setUp(self):
+        self.p = Project()
+        self.calc = self.p.dir / "feature/profile/src/commonMain/kotlin/com/acme/feature/profile/Calc.kt"
+
+    def tearDown(self):
+        self.p.cleanup()
+
+    def engine(self, code: str) -> str:
+        script = f"import sys; from pathlib import Path; sys.path.insert(0, {str(self.p.dir / 'tools/quality')!r}); import quality as q\n{code}"
+        return subprocess.run([sys.executable, "-I", "-c", script], cwd=self.p.dir, capture_output=True, text=True, check=True).stdout.strip()
+
+    # critical 1
+    def test_pr_cannot_approve_itself_with_a_baseline(self):
+        trusted = Path(tempfile.mkdtemp())
+        try:
+            shutil.copytree(self.p.dir / "tools", trusted / "tools")
+            self.calc.write_text(self.calc.read_text().replace("fun add", '@Suppress("MagicNumber")\nfun add'))
+            self.p.commit("suppress")
+            sup = next(f for f in self.p.check_after(self.p.quality("policy"), "policy")["findings"] if f["ruleId"] == "KMP-POL-002")
+            keys = [f"KMP-POL-002|{sup['path']}|{sup['message']}", "KMP-POL-001|tools/quality/baseline/findings.json|"
+                    "protected quality file changed; it needs a human review (label quality-policy-approved in CI)"]
+            write(self.p.dir, "tools/quality/baseline/findings.json", json.dumps({"keys": keys, "counts": {k: 9 for k in keys}}))
+            write(self.p.dir, "tools/quality/baseline/detekt/feature/profile.xml", "<SmellBaseline/>")
+            self.p.commit("baseline")
+            r = run_trusted(self.p, trusted, "policy")
+            self.assertEqual(r.returncode, 1, r.stdout)
+            rules = {f["ruleId"] for f in self.p.check("policy")["findings"] if not f["baselined"]}
+            self.assertEqual(rules, {"KMP-POL-001", "KMP-POL-002"})
+            # The PR's own baseline files are not used: the base has none.
+            self.assertFalse((self.p.dir / "tools/quality/baseline/findings.json").exists())
+            self.assertFalse((self.p.dir / "tools/quality/baseline/detekt/feature/profile.xml").exists())
+        finally:
+            shutil.rmtree(trusted, ignore_errors=True)
+
+    def test_baseline_counts_occurrences(self):
+        found = [{"ruleId": "KMP-ARCH-005", "path": "feature/profile/X.kt", "line": n, "message": "uses Dispatchers.IO"} for n in (3, 9)]
+        self.p.plan({"test": {"files": {"tools/quality/architecture/build/quality/architecture-findings.json":
+                                        json.dumps({"findings": found, "rulesChecked": ["KMP-ARCH-005"]})}}})
+        key = "KMP-ARCH-005|feature/profile/X.kt|uses Dispatchers.IO"
+        write(self.p.dir, "tools/quality/baseline/findings.json", json.dumps({"counts": {key: 1}}))
+        self.assertEqual(self.p.quality("architecture").returncode, 1)
+        self.assertEqual([f["baselined"] for f in self.p.check("architecture")["findings"]], [True, False])
+        write(self.p.dir, "tools/quality/baseline/findings.json", json.dumps({"counts": {key: 2}}))
+        self.assertEqual(self.p.quality("architecture").returncode, 0)
+
+    # critical 2 is in ci.yml (push approval from the merged PR); the engine side is the env switch.
+    def test_policy_on_push_follows_the_approval_it_is_given(self):
+        (self.p.dir / "tools/quality/detekt.yml").write_text("# relaxed\n")
+        self.p.commit("policy change")
+        env = {"CI": "true"}
+        self.assertEqual(self.p.quality("policy", "--base", "HEAD~1", env={**env, "TEZCA_POLICY_APPROVED": "false"}).returncode, 1)
+        self.assertEqual(self.p.quality("policy", "--base", "HEAD~1", env={**env, "TEZCA_POLICY_APPROVED": "true"}).returncode, 0)
+
+    # important: lambda names
+    def test_checks_without_gradle_are_required_and_unavailable(self):
+        (self.p.dir / "gradlew").unlink()
+        r = self.p.quality("test")
+        self.assertEqual(r.returncode, 1, r.stdout)
+        t = self.p.check("test")
+        self.assertEqual((t["status"], t["required"]), ("UNAVAILABLE", True))
+        r = self.p.quality("ci", "--platform", "apple")
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertEqual({c["check"] for c in self.p.summary()["checks"]}, {"test-apple", "apple-build"})
+
+    # important: lint evidence
+    def test_lint_without_a_report_is_not_a_pass(self):
+        stale = self.p.dir / "feature/profile/build/reports/detekt/detekt.xml"
+        write(self.p.dir, stale.relative_to(self.p.dir).as_posix(), '<checkstyle version="4.3"></checkstyle>')
+        self.p.plan({"detekt": {"rc": 0}})
+        r = self.p.quality("lint", "--full")
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertEqual({f["ruleId"] for f in self.p.check("lint")["findings"]}, {"KMP-RUN-003"})
+        self.assertFalse(stale.exists())   # the stale report was not read
+        clean = '<checkstyle version="4.3"></checkstyle>'
+        self.p.plan({"detekt": {"files": {"feature/profile/build/reports/detekt/detekt.xml": clean,
+                                          "shared/build/reports/detekt/detekt.xml": clean}}})
+        self.assertEqual(self.p.quality("lint", "--full").returncode, 0)
+
+    # important: untracked files and line numbers
+    def test_untracked_files_are_checked(self):
+        write(self.p.dir, "feature/profile/src/commonMain/kotlin/com/acme/feature/profile/New.kt",
+              'package com.acme.feature.profile\n\n@Suppress("MagicNumber")\nfun n() = 7\n')
+        self.assertEqual(self.p.quality("policy").returncode, 1)
+        self.assertEqual({f["ruleId"] for f in self.p.check("policy")["findings"]}, {"KMP-POL-002"})
+
+    def test_local_diff_uses_working_tree_line_numbers(self):
+        self.calc.write_text(self.calc.read_text().replace("return a + b", "val s = a + b\n    return s"))
+        self.p.commit()
+        self.calc.write_text(self.calc.read_text().replace("package com.acme.feature.profile\n", "package com.acme.feature.profile\n// a\n// b\n"))
+        lines = "".join(f'<line nr="{n}" mi="0" ci="1" mb="0" cb="0"/>' for n in (6, 7))
+        xml = (f'<report name="k"><package name="com/acme/feature/profile"><sourcefile name="Calc.kt">{lines}</sourcefile></package>'
+               '<counter type="LINE" missed="0" covered="2"/></report>')
+        self.p.plan({"koverXmlReport": {"files": {"feature/profile/build/reports/kover/report.xml": xml,
+                                                  "shared/build/reports/kover/report.xml": '<report name="s"/>'}}})
+        self.assertEqual(self.p.quality("coverage").returncode, 0, self.p.check_after(None, "coverage"))
+        cov = self.p.check("coverage")["metrics"]
+        self.assertEqual((cov["changedExecutableLines"], cov["diffCoverage"]), (2, 100.0))
+
+    # important: unmeasured code
+    def test_changed_module_without_coverage_report_fails(self):
+        self.calc.write_text(self.calc.read_text().replace("return a + b", "val s = a + b\n    return s"))
+        self.p.commit()
+        self.p.plan({"koverXmlReport": {"files": {"shared/build/reports/kover/report.xml": '<report name="s"/>'}}})
+        self.assertEqual(self.p.quality("coverage").returncode, 1)
+        cov = self.p.check("coverage")
+        self.assertEqual([f["ruleId"] for f in cov["findings"]], ["KMP-RUN-003"])
+        self.assertTrue(any("without coverage data" in n for n in cov["notes"]))
+
+    # important: fingerprint
+    def test_fingerprint_sees_every_edit_of_the_first_file(self):
+        code = f"print(q.fingerprint(Path({str(self.p.dir)!r})))"
+        self.calc.write_text(self.calc.read_text() + "\n// one\n")
+        first = self.engine(code)
+        self.calc.write_text(self.calc.read_text() + "\n// two\n")
+        self.assertNotEqual(first, self.engine(code))
+        named = self.p.dir / "feature/profile/src/commonMain/kotlin/com/acme/feature/profile/Ñame with space.kt"
+        named.write_text("package x\n")
+        before = self.engine(code)
+        named.write_text("package y\n")
+        self.assertNotEqual(before, self.engine(code))
+
+    # important: template suppression
+    def test_room_constructor_suppression_is_allowed(self):
+        self.calc.write_text(self.calc.read_text() + '\n@Suppress("KotlinNoActualForExpect")\nexpect object C\n')
+        self.assertEqual(self.p.quality("policy").returncode, 0, self.p.check_after(None, "policy"))
+        self.calc.write_text(self.calc.read_text() + '\n@Suppress("KotlinNoActualForExpect", "MagicNumber")\nval x = 1\n')
+        self.assertEqual(self.p.quality("policy").returncode, 1)
+
+    # important: moved tests
+    def test_moving_a_test_is_not_deleting_it(self):
+        old = self.p.dir / "feature/profile/src/commonTest/kotlin/com/acme/feature/profile/CalcTest.kt"
+        body = "\n".join(f"    @Test fun case{i}() = assertEquals({i}, add({i}, 0))" for i in range(12))
+        old.write_text(f"package com.acme.feature.profile\n\nimport kotlin.test.*\n\nclass CalcTest {{\n{body}\n}}\n")
+        self.p.commit("tests")
+        git(self.p.dir, "update-ref", "refs/remotes/origin/main", "HEAD")
+        new = self.p.dir / "feature/profile/src/commonTest/kotlin/com/acme/feature/profile/math/CalcTest.kt"
+        new.parent.mkdir(parents=True)
+        git(self.p.dir, "mv", str(old), str(new))
+        new.write_text(new.read_text().replace("package com.acme.feature.profile\n", "package com.acme.feature.profile.math\n"))
+        self.p.commit("move")
+        self.assertEqual(self.p.quality("policy").returncode, 0, self.p.check_after(None, "policy"))
+        new.unlink()
+        self.p.commit("delete")
+        self.assertEqual(self.p.quality("policy").returncode, 1)
+        self.assertEqual({f["ruleId"] for f in self.p.check("policy")["findings"]}, {"KMP-POL-003"})
+
+    # important: wiring
+    def test_quality_wiring_in_build_files_is_policy(self):
+        build = self.p.dir / "build.gradle.kts"
+        build.write_text(build.read_text() + "\n// an ordinary change\n")
+        self.assertEqual(self.p.quality("policy").returncode, 0, self.p.check_after(None, "policy"))
+        build.write_text(build.read_text().replace('pluginManager.apply("kmp.quality")', "// off"))
+        self.assertEqual(self.p.quality("policy").returncode, 1)
+        self.assertEqual({(f["ruleId"], f["path"]) for f in self.p.check("policy")["findings"]}, {("KMP-POL-004", "build.gradle.kts")})
+
+    # important: memory
+    def test_gradle_memory_goes_to_the_daemon(self):
+        write(self.p.dir, "gradle.properties", "org.gradle.jvmargs=-Xmx6g -Dfile.encoding=UTF-8\nkotlin.daemon.jvmargs=-Xmx4g\n")
+        self.p.plan({"detekt": {"rc": 0}})
+        self.p.quality("lint", "--full")
+        calls = (self.p.dir / "fake-gradle-calls.txt").read_text()
+        self.assertIn("-Dorg.gradle.jvmargs=-Xmx3g -Dfile.encoding=UTF-8", calls)
+        self.assertIn("-Pkotlin.compiler.execution.strategy=in-process", calls)
+        self.assertIn("-Pkotlin.daemon.jvmargs=-Xmx1536m", calls)
+        self.assertNotIn("-Xmx6g", calls)
+
+    # extra: Codex apply_patch and relative paths
+    def test_pre_tool_reads_patch_headers(self):
+        patch = "*** Begin Patch\n*** Update File: tools/quality/config.json\n@@\n-a\n+b\n*** End Patch\n"
+        for tool_input in ({"input": patch}, {"command": ["apply_patch", patch]}, {"path": "tools/quality/rules.json"}):
+            out = self.p.quality("hook", "pre-tool", stdin=json.dumps({"cwd": str(self.p.dir), "tool_input": tool_input})).stdout
+            self.assertEqual(json.loads(out)["hookSpecificOutput"]["permissionDecision"], "deny", tool_input)
+        ok = self.p.quality("hook", "pre-tool", stdin=json.dumps({"tool_input": {"input": patch.replace("tools/quality/config.json", "feature/x.kt")}}))
+        self.assertEqual(ok.stdout.strip(), "")
+
+    # extra: pre-push with several refs
+    def test_pre_push_checks_every_ref(self):
+        (self.p.dir / "tools/quality/detekt.yml").write_text("# relaxed\n")
+        self.p.commit("policy change")
+        head, parent = git(self.p.dir, "rev-parse", "HEAD"), git(self.p.dir, "rev-parse", "HEAD~1")
+        cfg = json.loads(self.p.config_path.read_text())
+        for name, check in cfg["checks"].items():
+            check["required"] = name == "policy"
+        self.p.config_path.write_text(json.dumps(cfg))
+        stdin = f"refs/heads/a {head} refs/heads/a {head}\nrefs/heads/b {head} refs/heads/b {parent}\n"
+        self.assertEqual(self.p.quality("hook", "git-pre-push", stdin=stdin).returncode, 1)
 
 
 if __name__ == "__main__":
