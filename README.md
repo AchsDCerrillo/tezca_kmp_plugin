@@ -66,8 +66,6 @@ Or inside Claude Code:
 ```
 The skills then show up as `/tezca-kmp-development:start-kmp`, `/tezca-kmp-development:make-screen` and so on, and Claude also uses them automatically when a request matches.
 
-Updating: `claude plugin marketplace update tezca-kmp-marketplace`, then restart Claude Code.
-
 ### Codex, Cursor, Antigravity, Gemini CLI, OpenCode, Copilot (and Claude without the plugin)
 ```bash
 git clone https://github.com/AchsDCerrillo/tezca_kmp_plugin.git && cd tezca_kmp_plugin
@@ -75,7 +73,6 @@ git clone https://github.com/AchsDCerrillo/tezca_kmp_plugin.git && cd tezca_kmp_
 ./install-skills.sh --scope project --agents all --project-dir ~/code/my-kmp-app
 ./install-skills.sh --scope user --agents codex,gemini,antigravity
 ./install-skills.sh --list-agents
-git pull && ./install-skills.sh --scope user --agents codex --yes                        # update later
 ./install-skills.sh --uninstall --scope project --agents all --project-dir .
 ```
 | Agent | Project scope | User scope |
@@ -88,6 +85,31 @@ How the installer behaves:
 - It never edits agent config files.
 - `claude-plugin` goes through the official `claude plugin` CLI.
 - All skills are always installed together, because they reference each other as `../<skill>/SKILL.md`.
+
+## Update
+
+### Claude Code (plugin)
+Refresh the marketplace first, then update the plugin:
+```bash
+claude plugin marketplace update tezca-kmp-marketplace
+claude plugin update tezca-kmp-development@tezca-kmp-marketplace
+```
+Restart Claude Code to apply the update, and check the installed version with `claude plugin list`.
+
+- The first command only refreshes the catalog. The second one updates the installed plugin.
+- If you installed with `--scope project`, run the update from that project's folder and add `--scope project`.
+
+### Other agents (installed with `install-skills.sh`)
+Pull the latest version in your clone, then run the installer again with the same scope and agents you used to install:
+```bash
+cd tezca_kmp_plugin && git pull
+./install-skills.sh --scope user --agents codex,gemini,antigravity --yes
+./install-skills.sh --scope project --agents codex,cursor --project-dir ~/code/my-kmp-app --yes
+```
+Restart the agent afterwards. The installer replaces the skill folders it installed, so any edits you made inside them are lost.
+
+### Quality gates already in your projects
+Updating the plugin doesn't change files it already generated. In each project that uses the quality gates, run `add-validators` again: it updates the files you haven't modified and reports the ones you have as conflicts.
 
 ## Quality gates
 
