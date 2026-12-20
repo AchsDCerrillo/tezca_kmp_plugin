@@ -40,7 +40,12 @@ import kotlinx.serialization.json.Json
  */
 /* sdk:internal */ public object HttpClientFactory {
 
-    private val idempotentMethods = setOf(HttpMethod.Get, HttpMethod.Head, HttpMethod.Options, HttpMethod.Put, HttpMethod.Delete)
+    private val idempotentMethods =
+        setOf(HttpMethod.Get, HttpMethod.Head, HttpMethod.Options, HttpMethod.Put, HttpMethod.Delete)
+
+    private const val CONNECT_TIMEOUT_MS = 15_000L
+    private const val REQUEST_TIMEOUT_MS = 30_000L
+    private const val SOCKET_TIMEOUT_MS = 30_000L
 
     public fun create(
         engine: HttpClientEngine,
@@ -55,9 +60,9 @@ import kotlinx.serialization.json.Json
         install(Resources)
 
         install(HttpTimeout) {
-            connectTimeoutMillis = 15_000
-            requestTimeoutMillis = 30_000
-            socketTimeoutMillis = 30_000
+            connectTimeoutMillis = CONNECT_TIMEOUT_MS
+            requestTimeoutMillis = REQUEST_TIMEOUT_MS
+            socketTimeoutMillis = SOCKET_TIMEOUT_MS
         }
 
         if (maxRetries > 0) install(HttpRequestRetry) {

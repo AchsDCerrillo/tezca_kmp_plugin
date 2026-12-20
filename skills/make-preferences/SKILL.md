@@ -30,3 +30,9 @@ Use DataStore for small key-value state. Use Room (`make-database`) for anything
    - **Logout:** clear the session, **and** call `httpClient.clearAuthTokens()` (core.network). Ktor's bearer provider caches tokens, so without that the next request still sends the old one.
    - **Start destination:** if the app should open on home when a session exists, add the small `AppStartViewModel` in `:shared` from the template. `AppNavHost` waits for it before choosing `startDestination`.
 6. Verify with `./gradlew :<module>:compileAndroidMain :<module>:compileKotlinIosSimulatorArm64`, plus `:shared:testAndroidHostTest` when Koin bindings changed. Offer tests through `add-tests`: a real DataStore on a temp file.
+
+## Quality gates
+If the project has `tools/quality/` (installed by add-validators), the rules in kmp-architecture are enforced: the IDs are in `tools/quality/rules.json` and kmp-architecture section 13 maps them to the conventions. Before you report this work as done:
+1. Make sure the new code has tests (add-tests: DataStore on a temp file, defaults and round trip).
+2. Run `./quality quick` while you iterate and `./quality check` at the end. Fix findings in the code by following `../validate-quality/SKILL.md` and `../validate-tests/SKILL.md`, in at most two rounds.
+3. Never edit `tools/quality/**`, thresholds or workflows, and never add `@Suppress`/`@Ignore` to get green. If a rule seems wrong, tell the user.

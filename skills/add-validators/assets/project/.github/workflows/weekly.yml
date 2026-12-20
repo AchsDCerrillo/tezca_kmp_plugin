@@ -1,0 +1,97 @@
+# Tezca weekly audit (managed by add-validators; protected). Full suites on main: global coverage,
+# full mutation testing, full snapshots, dependencies and SonarQube. Reports only; never auto-merges.
+name: Weekly quality
+
+on:
+  schedule:
+    - cron: "__CRON_MINUTE__ __CRON_HOUR__ * * 0"   # Sunday, staggered per repository (UTC; CDMX is UTC-6)
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: weekly-${{ github.repository }}
+  cancel-in-progress: false
+
+env:
+  TEZCA_QUALITY_CI: "true"
+
+jobs:
+  linux:
+    name: Weekly (Linux)
+    runs-on: [self-hosted, linux, x64, tezca-quality]
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+        with:
+          cache-read-only: true
+      - name: ./quality weekly --platform linux
+        run: ./quality weekly --platform linux
+      - name: Upload reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: weekly-linux-${{ github.run_id }}
+          path: |
+            quality-reports/
+            **/build/reports/
+          retention-days: 30
+
+  apple:
+    name: Weekly (Apple)
+    if: __APPLE_JOB_CONDITION__
+    runs-on: [self-hosted, macOS, ARM64, tezca-apple]
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: main
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+        with:
+          cache-read-only: true
+      - run: ./quality weekly --platform apple
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: weekly-apple-${{ github.run_id }}
+          path: quality-reports/
+          retention-days: 30
+
+  sonar:
+    name: SonarQube (weekly, main)
+    needs: linux
+    if: always() && needs.linux.result != 'cancelled'
+    runs-on: [self-hosted, linux, x64, tezca-quality]
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+        with:
+          cache-read-only: true
+      - env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+          SONAR_HOST_URL: ${{ vars.SONAR_HOST_URL }}
+        run: ./quality sonar

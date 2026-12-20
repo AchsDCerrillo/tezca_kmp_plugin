@@ -42,6 +42,10 @@ Feature modules get `:core:testing`, kotlin-test, coroutines-test, Turbine, koin
    - No real network, no sleeps, no shared mutable state between tests. Create objects in each test or in `@BeforeTest`.
    - API JSON samples go in raw string constants in the test, or in `commonTest/resources` read through a small expect/actual helper if they're large.
 6. Run the tests. Fix failing production code only when the test shows a real bug; tell the user what the bug was. Report the count of tests and what they cover.
+7. **Quality gates.** If the project has `tools/quality/`, finish with `./quality check` and follow `../validate-tests/SKILL.md`:
+   - Changed JVM lines must reach the diff coverage threshold (app 70%, SDK 90%), and each test has to assert behavior, not just execute lines.
+   - Surviving mutants (when mutation testing runs) need an assertion that fails for the mutated behavior.
+   - Never `@Ignore` or delete a test to get green; the policy check flags both.
 
 ## Room on the JVM host test
 `BundledSQLiteDriver` on Android ships natives for Android ABIs only. The `kmp.room` convention plugin therefore adds `androidx.sqlite:sqlite-bundled-jvm` to `androidHostTest`, so in-memory DAO tests in `commonTest` run on the JVM as well as on the iOS simulator. If a project was set up before that, add the dependency (catalog key `androidx-sqlite-bundled-jvm`).

@@ -47,3 +47,9 @@ Templates are in `references/templates.md`.
 - Run `./gradlew :<module>:compileAndroidMain :<module>:compileKotlinIosSimulatorArm64`. KSP errors such as "Cannot find getter", "Missing @ConstructedBy" or "Schema export directory" show up here. `references/templates.md` has fixes for the common ones.
 - Offer DAO tests through `add-tests`. They use an in-memory database on the iOS simulator and the JVM, and catch wrong queries early.
 - Report the files changed and the new database version.
+
+## Quality gates
+If the project has `tools/quality/` (installed by add-validators), the rules in kmp-architecture are enforced: the IDs are in `tools/quality/rules.json` and kmp-architecture section 13 maps them to the conventions. Before you report this work as done:
+1. Make sure the new code has tests (add-tests: in-memory Room tests for the DAO and the local data source).
+2. Run `./quality quick` while you iterate and `./quality check` at the end. Fix findings in the code by following `../validate-quality/SKILL.md` and `../validate-tests/SKILL.md`, in at most two rounds.
+3. Never edit `tools/quality/**`, thresholds or workflows, and never add `@Suppress`/`@Ignore` to get green. If a rule seems wrong, tell the user.

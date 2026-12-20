@@ -2,7 +2,6 @@ package __PKG__.feature.__FPKG__.navigation
 
 import androidx.navigation.NavController
 import androidx.navigation.NavGraphBuilder
-import kotlinx.serialization.Serializable
 
 /** Type-safe destinations of the __FEATURE__ feature. make-screen adds one entry per screen. */
 sealed interface __Feature__Destination {
